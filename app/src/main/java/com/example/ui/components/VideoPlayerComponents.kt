@@ -135,7 +135,8 @@ fun applyTextureViewScaleMatrix(
     videoWidth: Int,
     videoHeight: Int,
     pixelRatio: Float = 1f,
-    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
+    rotationDegrees: Int = 0
 ) {
     val viewW = textureView.width.toFloat()
     val viewH = textureView.height.toFloat()
@@ -143,7 +144,13 @@ fun applyTextureViewScaleMatrix(
         return
     }
     val safePixelRatio = if (pixelRatio > 0f) pixelRatio else 1f
-    val videoAspect = (videoWidth * safePixelRatio) / videoHeight.toFloat()
+    val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+    val rotatedQuarterTurn = normalizedRotation == 90 || normalizedRotation == 270
+    val videoAspect = if (rotatedQuarterTurn) {
+        videoHeight.toFloat() / (videoWidth * safePixelRatio).coerceAtLeast(1f)
+    } else {
+        (videoWidth * safePixelRatio) / videoHeight.toFloat()
+    }
     val viewAspect = viewW / viewH
 
     var scaleX = 1f
@@ -163,7 +170,26 @@ fun applyTextureViewScaleMatrix(
     }
 
     val matrix = Matrix()
-    matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+    if (rotatedQuarterTurn) {
+        // The texture is rotated after scaling, so its pre-rotation width/height are swapped.
+        val displayW: Float
+        val displayH: Float
+        if (videoAspect > viewAspect) {
+            displayW = viewW
+            displayH = viewW / videoAspect
+        } else {
+            displayH = viewH
+            displayW = viewH * videoAspect
+        }
+        val preRotationScaleX = displayH / viewW
+        val preRotationScaleY = displayW / viewH
+        matrix.setScale(preRotationScaleX, preRotationScaleY, viewW / 2f, viewH / 2f)
+    } else {
+        matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+    }
+    if (normalizedRotation != 0) {
+        matrix.postRotate(normalizedRotation.toFloat(), viewW / 2f, viewH / 2f)
+    }
     textureView.setTransform(matrix)
     textureView.invalidate()
 }
@@ -174,6 +200,7 @@ private class ExoTextureHolder(
     val layoutListener: View.OnLayoutChangeListener,
     var boundPlayer: ExoPlayer,
     var resizeMode: Int,
+    var rotationDegrees: Int = 0,
     var lastVideoW: Int = 0,
     var lastVideoH: Int = 0,
     var lastPixelRatio: Float = 1f
@@ -184,7 +211,8 @@ private class ExoTextureHolder(
 fun ExoTextureVideoView(
     exoPlayer: ExoPlayer,
     modifier: Modifier = Modifier,
-    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
+    rotationDegrees: Int = 0
 ) {
     AndroidView(
         factory = { ctx ->
@@ -221,7 +249,8 @@ fun ExoTextureVideoView(
                             videoWidth = h.lastVideoW,
                             videoHeight = h.lastVideoH,
                             pixelRatio = h.lastPixelRatio,
-                            resizeMode = h.resizeMode
+                            resizeMode = h.resizeMode,
+                            rotationDegrees = h.rotationDegrees
                         )
                     }
                 }
@@ -240,7 +269,8 @@ fun ExoTextureVideoView(
                             videoWidth = h.lastVideoW,
                             videoHeight = h.lastVideoH,
                             pixelRatio = h.lastPixelRatio,
-                            resizeMode = h.resizeMode
+                            resizeMode = h.resizeMode,
+                            rotationDegrees = h.rotationDegrees
                         )
                     }
                 }
@@ -260,7 +290,8 @@ fun ExoTextureVideoView(
                         videoWidth = h.lastVideoW,
                         videoHeight = h.lastVideoH,
                         pixelRatio = h.lastPixelRatio,
-                        resizeMode = h.resizeMode
+                        resizeMode = h.resizeMode,
+                        rotationDegrees = h.rotationDegrees
                     )
                 }
             }
@@ -271,6 +302,7 @@ fun ExoTextureVideoView(
                 layoutListener = layoutListener,
                 boundPlayer = exoPlayer,
                 resizeMode = resizeMode,
+                rotationDegrees = rotationDegrees,
                 lastVideoW = initialSize.width,
                 lastVideoH = initialSize.height,
                 lastPixelRatio = if (initialSize.pixelWidthHeightRatio > 0f) initialSize.pixelWidthHeightRatio else 1f
@@ -285,6 +317,7 @@ fun ExoTextureVideoView(
         update = { rootFrame ->
             val holder = rootFrame.tag as? ExoTextureHolder ?: return@AndroidView
             holder.resizeMode = resizeMode
+            holder.rotationDegrees = rotationDegrees
             if (holder.boundPlayer !== exoPlayer) {
                 holder.boundPlayer.removeListener(holder.playerListener)
                 holder.boundPlayer.clearVideoTextureView(holder.textureView)
@@ -304,7 +337,8 @@ fun ExoTextureVideoView(
                     videoWidth = holder.lastVideoW,
                     videoHeight = holder.lastVideoH,
                     pixelRatio = holder.lastPixelRatio,
-                    resizeMode = holder.resizeMode
+                    resizeMode = holder.resizeMode,
+                    rotationDegrees = holder.rotationDegrees
                 )
             }
         },
@@ -331,6 +365,7 @@ fun InlineVideoPlayer(
     previewSeekTimeMs: Long? = null,
     isBoundaryPreview: Boolean = false,
     isPausedExternal: Boolean = false,
+    rotationDegrees: Int = 0,
     onClearPreviewSeek: (() -> Unit)? = null,
     onPositionUpdate: ((Long) -> Unit)? = null,
     onDurationDetected: ((Long) -> Unit)? = null
@@ -644,12 +679,14 @@ fun InlineVideoPlayer(
                 onPlayerReleased = {
                     nativeMediaPlayer = null
                 },
+                rotationDegrees = rotationDegrees,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             ExoTextureVideoView(
                 exoPlayer = exoPlayer,
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                rotationDegrees = rotationDegrees,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -761,6 +798,13 @@ fun InlineVideoPlayer(
     }
 }
 
+private class SystemTextureHolder(
+    var uriKey: String,
+    val layoutListener: View.OnLayoutChangeListener,
+    val refreshTransform: () -> Unit,
+    var rotationDegrees: Int
+)
+
 @Composable
 fun SystemMediaPlayerTextureView(
     videoUri: Uri,
@@ -769,6 +813,7 @@ fun SystemMediaPlayerTextureView(
     isMuted: Boolean,
     onPlayerReady: (MediaPlayer, Long) -> Unit,
     onPlayerReleased: () -> Unit,
+    rotationDegrees: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -787,11 +832,21 @@ fun SystemMediaPlayerTextureView(
             var mp: MediaPlayer? = null
             var videoW = 0
             var videoH = 0
+            var holderRef: SystemTextureHolder? = null
+
+            fun refreshTransform() {
+                if (videoW > 0 && videoH > 0) {
+                    applyTextureViewScaleMatrix(
+                        textureView = textureView,
+                        videoWidth = videoW,
+                        videoHeight = videoH,
+                        rotationDegrees = holderRef?.rotationDegrees ?: rotationDegrees
+                    )
+                }
+            }
 
             val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                if (videoW > 0 && videoH > 0) {
-                    applyTextureViewScaleMatrix(textureView, videoW, videoH)
-                }
+                refreshTransform()
             }
             textureView.addOnLayoutChangeListener(layoutListener)
 
@@ -817,15 +872,13 @@ fun SystemMediaPlayerTextureView(
                         if (w > 0 && h > 0) {
                             videoW = w
                             videoH = h
-                            applyTextureViewScaleMatrix(textureView, w, h)
+                            refreshTransform()
                         }
                     }
                     player.setOnPreparedListener { preparedMp ->
                         videoW = preparedMp.videoWidth
                         videoH = preparedMp.videoHeight
-                        if (videoW > 0 && videoH > 0) {
-                            applyTextureViewScaleMatrix(textureView, videoW, videoH)
-                        }
+                        refreshTransform()
                         if (initialSeekMs > 0L) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 preparedMp.seekTo(initialSeekMs, MediaPlayer.SEEK_CLOSEST)
@@ -850,9 +903,7 @@ fun SystemMediaPlayerTextureView(
                 }
 
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                    if (videoW > 0 && videoH > 0) {
-                        applyTextureViewScaleMatrix(textureView, videoW, videoH)
-                    }
+                    refreshTransform()
                 }
 
                 override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -870,18 +921,30 @@ fun SystemMediaPlayerTextureView(
                 override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
             }
 
-            textureView.tag = Pair(videoUri.toString(), layoutListener)
+            val holder = SystemTextureHolder(
+                uriKey = videoUri.toString(),
+                layoutListener = layoutListener,
+                refreshTransform = ::refreshTransform,
+                rotationDegrees = rotationDegrees
+            )
+            holderRef = holder
+            textureView.tag = holder
             textureView
         },
         update = { textureView ->
-            @Suppress("UNCHECKED_CAST")
-            val tagPair = textureView.tag as? Pair<String, View.OnLayoutChangeListener>
-            if (tagPair != null && tagPair.first != videoUri.toString()) {
-                val st = textureView.surfaceTexture
-                if (st != null) {
-                    textureView.surfaceTextureListener?.onSurfaceTextureDestroyed(st)
-                    textureView.tag = Pair(videoUri.toString(), tagPair.second)
-                    textureView.surfaceTextureListener?.onSurfaceTextureAvailable(st, textureView.width, textureView.height)
+            val holder = textureView.tag as? SystemTextureHolder
+            if (holder != null) {
+                if (holder.rotationDegrees != rotationDegrees) {
+                    holder.rotationDegrees = rotationDegrees
+                    holder.refreshTransform()
+                }
+                if (holder.uriKey != videoUri.toString()) {
+                    holder.uriKey = videoUri.toString()
+                    val st = textureView.surfaceTexture
+                    if (st != null) {
+                        textureView.surfaceTextureListener?.onSurfaceTextureDestroyed(st)
+                        textureView.surfaceTextureListener?.onSurfaceTextureAvailable(st, textureView.width, textureView.height)
+                    }
                 }
             }
         },

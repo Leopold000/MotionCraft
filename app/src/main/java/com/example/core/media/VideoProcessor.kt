@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -28,6 +29,68 @@ import kotlin.coroutines.resume
 
 object VideoProcessor {
     private const val TAG = "VideoProcessor"
+
+    private data class VideoGeometry(val width: Int, val height: Int, val rotation: Int)
+
+    private fun readVideoGeometry(file: File): VideoGeometry {
+        var width = 0
+        var height = 0
+        var rotation = 0
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                if (fmt.containsKey(MediaFormat.KEY_WIDTH)) width = fmt.getInteger(MediaFormat.KEY_WIDTH)
+                if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) height = fmt.getInteger(MediaFormat.KEY_HEIGHT)
+                if (fmt.containsKey(MediaFormat.KEY_ROTATION)) rotation = fmt.getInteger(MediaFormat.KEY_ROTATION)
+                break
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { extractor.release() } catch (_: Exception) {}
+        }
+        if (rotation == 0 || width <= 0 || height <= 0) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                if (rotation == 0) {
+                    rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                }
+                if (width <= 0 || height <= 0) {
+                    width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+        return VideoGeometry(width, height, ((rotation % 360) + 360) % 360)
+    }
+
+    /** Normalizes a user-selected clockwise rotation to 0 / 90 / 180 / 270 degrees. */
+    fun normalizeRotationDegrees(degrees: Int): Int {
+        val normalized = ((degrees % 360) + 360) % 360
+        return when (normalized) {
+            90, 180, 270 -> normalized
+            else -> 0
+        }
+    }
+
+    /** Rotates [bitmap] clockwise by [clockwiseDegrees] without scaling, preserving full resolution. */
+    fun rotateBitmap(bitmap: Bitmap, clockwiseDegrees: Int): Bitmap {
+        val normalized = normalizeRotationDegrees(clockwiseDegrees)
+        if (normalized == 0 || bitmap.isRecycled) return bitmap
+        return try {
+            val matrix = android.graphics.Matrix().apply { postRotate(normalized.toFloat()) }
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (_: Exception) {
+            bitmap
+        }
+    }
 
     /**
      * 综合读取视频真实总时长（毫秒）：
@@ -231,13 +294,14 @@ object VideoProcessor {
         outputFile: File,
         startMs: Long,
         endMs: Long,
-        includeAudio: Boolean = true
+        includeAudio: Boolean = true,
+        clockwiseRotationDegrees: Int = 0
     ): Boolean {
         val prefs = context.getSharedPreferences("theme_prefs", Context.MODE_PRIVATE)
         val transcodeMode = prefs.getString("video_transcode_mode", "remux") ?: "remux"
         DebugLogManager.i(
             TAG,
-            "Starting trimVideo: startMs=$startMs, endMs=$endMs, includeAudio=$includeAudio, transcodeMode=$transcodeMode, out=${outputFile.name}"
+            "Starting trimVideo: startMs=$startMs, endMs=$endMs, includeAudio=$includeAudio, clockwiseRotationDegrees=$clockwiseRotationDegrees, transcodeMode=$transcodeMode, out=${outputFile.name}"
         )
         val tempLocalFile = File(context.cacheDir, "temp_src_${System.currentTimeMillis()}.mp4")
         try {
@@ -254,6 +318,10 @@ object VideoProcessor {
                 DebugLogManager.e(TAG, "Failed to copy input video to local cache")
                 return false
             }
+
+            val geometry = readVideoGeometry(tempLocalFile)
+            val extraRotationDegrees = normalizeRotationDegrees(clockwiseRotationDegrees)
+            val rewriteForRotation = extraRotationDegrees != 0
 
             if (tempLocalFile.length() <= 80L * 1024 * 1024) {
                 try {
@@ -279,7 +347,8 @@ object VideoProcessor {
                                     outputFile = outputFile,
                                     startMs = startMs,
                                     endMs = endMs,
-                                    includeAudio = includeAudio
+                                    includeAudio = includeAudio,
+                                    clockwiseRotationDegrees = extraRotationDegrees
                                 )
                                 if (encodedOk && outputFile.exists() && outputFile.length() > 512L) {
                                     tempLocalFile.delete()
@@ -301,7 +370,7 @@ object VideoProcessor {
             }
 
             val totalDuration = getVideoDuration(context, Uri.fromFile(tempLocalFile))
-            if (includeAudio && startMs <= 0L && (endMs <= 0L || totalDuration <= 0L || endMs >= totalDuration - 80L)) {
+            if (includeAudio && !rewriteForRotation && startMs <= 0L && (endMs <= 0L || totalDuration <= 0L || endMs >= totalDuration - 80L)) {
                 DebugLogManager.i(TAG, "Video requires no trimming, performing direct 1:1 stream copy")
                 tempLocalFile.copyTo(outputFile, overwrite = true)
                 return outputFile.exists() && outputFile.length() > 0L
@@ -333,7 +402,8 @@ object VideoProcessor {
             }
 
             if (videoTrackIdx == -1) {
-                DebugLogManager.w(TAG, "No video track found in MediaExtractor, falling back to direct copy")
+                DebugLogManager.w(TAG, "No video track found in MediaExtractor")
+                if (rewriteForRotation) return false
                 tempLocalFile.copyTo(outputFile, overwrite = true)
                 return outputFile.exists() && outputFile.length() > 0L
             }
@@ -366,7 +436,8 @@ object VideoProcessor {
                     outputFile = outputFile,
                     startMs = startMs,
                     endMs = endMs,
-                    includeAudio = includeAudio
+                    includeAudio = includeAudio,
+                    clockwiseRotationDegrees = extraRotationDegrees
                 )
                 if (exactOk && outputFile.exists() && outputFile.length() > 512L) {
                     return true
@@ -383,22 +454,23 @@ object VideoProcessor {
             val trackIndices = HashMap<Int, Int>()
             var audioTrackAdded = false
 
-            var rotationDegrees = 0
-            val rotRetriever = MediaMetadataRetriever()
-            try {
-                rotRetriever.setDataSource(tempLocalFile.absolutePath)
-                val rotStr = rotRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-                rotationDegrees = rotStr?.toIntOrNull() ?: 0
-            } catch (_: Exception) {
-            } finally {
-                try {
-                    rotRetriever.release()
-                } catch (_: Exception) {}
-            }
-
             val vFormat = extractor.getTrackFormat(videoTrackIdx)
-            if (rotationDegrees == 0 && vFormat.containsKey(MediaFormat.KEY_ROTATION)) {
-                rotationDegrees = vFormat.getInteger(MediaFormat.KEY_ROTATION)
+            val sourceRotation = if (geometry.rotation != 0) {
+                geometry.rotation
+            } else if (vFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                normalizeRotationDegrees(vFormat.getInteger(MediaFormat.KEY_ROTATION))
+            } else {
+                0
+            }
+            val rotationDegrees = normalizeRotationDegrees(sourceRotation + extraRotationDegrees)
+            if (extraRotationDegrees != 0) {
+                DebugLogManager.i(
+                    TAG,
+                    "Rotation output enabled: source=$sourceRotation°, extra=$extraRotationDegrees°, output=$rotationDegrees° (lossless remux)"
+                )
+            }
+            if (vFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                vFormat.setInteger(MediaFormat.KEY_ROTATION, rotationDegrees)
             }
             val dstVideoIdx = muxer.addTrack(vFormat)
             trackIndices[videoTrackIdx] = dstVideoIdx
@@ -424,11 +496,13 @@ object VideoProcessor {
                         outputFile = outputFile,
                         startMs = startMs,
                         endMs = endMs,
-                        includeAudio = includeAudio
+                        includeAudio = includeAudio,
+                        clockwiseRotationDegrees = extraRotationDegrees
                     )
                     if (transcoded && outputFile.exists() && outputFile.length() > 512L) {
                         return true
                     }
+                    if (rewriteForRotation) return false
                     tempLocalFile.copyTo(outputFile, overwrite = true)
                     return outputFile.exists() && outputFile.length() > 0L
                 }
@@ -556,16 +630,29 @@ object VideoProcessor {
             muxer.release()
             muxer = null
 
-            if (includeAudio && audioTrackAdded && writtenAudioSamples == 0) {
+            if (includeAudio && audioTrackAdded && writtenAudioSamples == 0 && !rewriteForRotation) {
                 DebugLogManager.w(TAG, "Audio track had 0 samples in trim window, copying full stream to preserve audio")
                 tempLocalFile.copyTo(outputFile, overwrite = true)
             }
 
             true
         } catch (e: Exception) {
-            DebugLogManager.e(TAG, "Trim error, falling back to full stream copy: ${e.message}", e)
+            DebugLogManager.e(TAG, "Trim error: ${e.message}", e)
             try { muxer?.release() } catch (_: Exception) {}
             muxer = null
+            if (rewriteForRotation) {
+                DebugLogManager.w(TAG, "Retrying rotation export via Media3 Transformer after remux failure")
+                val rotatedOk = transcodeToStandardMp4Sync(
+                    context = context,
+                    inputUri = Uri.fromFile(tempLocalFile),
+                    outputFile = outputFile,
+                    startMs = startMs,
+                    endMs = endMs,
+                    includeAudio = includeAudio,
+                    clockwiseRotationDegrees = extraRotationDegrees
+                )
+                return rotatedOk && outputFile.exists() && outputFile.length() > 512L
+            }
             return try {
                 if (tempLocalFile.exists() && tempLocalFile.length() > 0L) {
                     tempLocalFile.copyTo(outputFile, overwrite = true)
@@ -593,7 +680,8 @@ object VideoProcessor {
         outputFile: File,
         startMs: Long = 0L,
         endMs: Long = 0L,
-        includeAudio: Boolean = true
+        includeAudio: Boolean = true,
+        clockwiseRotationDegrees: Int = 0
     ): Boolean {
         var tempQtFile: File? = null
         val effectiveUri: Uri = try {
@@ -625,7 +713,8 @@ object VideoProcessor {
             outputFile = outputFile,
             startMs = startMs,
             endMs = endMs,
-            includeAudio = includeAudio
+            includeAudio = includeAudio,
+            clockwiseRotationDegrees = clockwiseRotationDegrees
         )
         if (ok) {
             tempQtFile?.delete()
@@ -640,7 +729,8 @@ object VideoProcessor {
                 outputFile = outputFile,
                 startMs = startMs,
                 endMs = endMs,
-                includeAudio = false
+                includeAudio = false,
+                clockwiseRotationDegrees = clockwiseRotationDegrees
             )
             tempQtFile?.delete()
             return retryNoAudio
@@ -655,7 +745,8 @@ object VideoProcessor {
         outputFile: File,
         startMs: Long,
         endMs: Long,
-        includeAudio: Boolean
+        includeAudio: Boolean,
+        clockwiseRotationDegrees: Int = 0
     ): Boolean {
         return try {
             if (outputFile.exists()) outputFile.delete()
@@ -682,8 +773,25 @@ object VideoProcessor {
                         mediaItemBuilder.setClippingConfiguration(clipBuilder.build())
                     }
 
+                    // MediaMuxer.setOrientationHint uses clockwise degrees, while
+                    // Media3 ScaleAndRotateTransformation uses counterclockwise degrees.
+                    val media3Rotation = (360 - normalizeRotationDegrees(clockwiseRotationDegrees)) % 360
+                    val rotationEffects = if (media3Rotation != 0) {
+                        listOf(
+                            ScaleAndRotateTransformation.Builder()
+                                .setRotationDegrees(media3Rotation.toFloat())
+                                .build()
+                        )
+                    } else {
+                        emptyList()
+                    }
                     val editedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
                         .setRemoveAudio(!includeAudio)
+                        .apply {
+                            if (rotationEffects.isNotEmpty()) {
+                                setEffects(Effects(emptyList(), rotationEffects))
+                            }
+                        }
                         .build()
 
                     transformer.addListener(object : Transformer.Listener {

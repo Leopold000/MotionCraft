@@ -251,6 +251,11 @@
     <string name="btn_pick_video_folder">依整個資料夾匯入</string>
     <string name="btn_pick_cover_file">從檔案直選封面（保中繼資料）</string>
     <string name="batch_video_title">批次影片轉實況</string>
+    <string name="video_rotation_title">影片旋轉（直幅匯出）</string>
+    <string name="video_rotation_desc">將橫向影片順時針或逆時針旋轉 90° 後匯出為直向實況照片，封面影格會同步旋轉。</string>
+    <string name="video_rotation_original">原始方向</string>
+    <string name="video_rotation_cw_90">順時針 90°</string>
+    <string name="video_rotation_ccw_90">逆時針 90°</string>
     <string name="batch_video_count">已加入 %1$d 個影片</string>
     <string name="batch_clip_duration_label">每段擷取長度</string>
     <string name="batch_clip_3s">前 3 秒</string>

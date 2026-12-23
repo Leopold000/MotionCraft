@@ -332,6 +332,46 @@ object ImageProcessor {
     }
 
     /**
+     * Rotates an already-converted JPEG cover clockwise by [clockwiseDegrees] without scaling.
+     * Re-encodes at high quality and normalizes EXIF orientation so the pixels match the video rotation.
+     */
+    fun rotateJpegCover(file: File, clockwiseDegrees: Int): Boolean {
+        val normalized = VideoProcessor.normalizeRotationDegrees(clockwiseDegrees)
+        if (normalized == 0 || !file.exists() || file.length() < 4) return true
+        return try {
+            var bitmap: Bitmap? = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val source = ImageDecoder.createSource(file)
+                    bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.isMutableRequired = false
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (bitmap == null) {
+                val raw = BitmapFactory.decodeFile(file.absolutePath)
+                if (raw != null) bitmap = applyExifOrientation(file, raw)
+            }
+            if (bitmap == null) return false
+            val rotated = VideoProcessor.rotateBitmap(bitmap, normalized)
+            if (rotated === bitmap) return true
+            val tempFile = File(file.parentFile, "rot_${System.currentTimeMillis()}_${file.name.hashCode()}.jpg")
+            FileOutputStream(tempFile).buffered(64 * 1024).use { out ->
+                rotated.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            copyExifAttributes(file, tempFile)
+            tempFile.copyTo(file, overwrite = true)
+            tempFile.delete()
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Error rotating cover JPEG: ${e.message}", e)
+            false
+        }
+    }
+
+    /**
      * Ensures that a cover image (which might be HEIC/HEIF/PNG/WEBP from Apple Live Photos or gallery)
      * is converted to a valid JPEG file with EXIF orientation and shooting metadata preserved.
      */

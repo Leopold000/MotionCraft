@@ -145,6 +145,8 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
 
     var batchClipLimitMs by remember { mutableLongStateOf(3000L) }
     var batchCoverMode by remember { mutableStateOf(LivePhotoViewModel.BatchCoverMode.FIRST_FRAME) }
+    var batchRotationDegrees by remember { mutableIntStateOf(0) }
+    var rotationDegrees by remember { mutableIntStateOf(0) }
     var previewBatchItem by remember { mutableStateOf<LivePhotoViewModel.BatchVideoItem?>(null) }
 
     // Dual-select pair & multi-image states
@@ -178,6 +180,14 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
         } else if (currentPlaybackPositionMs > trimEndMs) {
             currentPlaybackPositionMs = trimEndMs
         }
+    }
+
+    LaunchedEffect(selectedVideoUri) {
+        rotationDegrees = 0
+    }
+
+    LaunchedEffect(batchVideoQueue.isEmpty()) {
+        if (batchVideoQueue.isEmpty()) batchRotationDegrees = 0
     }
 
     // Reset pair state cleanly after successful generation
@@ -372,6 +382,7 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
         BatchVideoPreviewDialog(
             item = item,
             clipLimitMs = batchClipLimitMs,
+            rotationDegrees = batchRotationDegrees,
             onDismiss = { previewBatchItem = null },
             onOpenInTrimmer = {
                 previewBatchItem = null
@@ -481,6 +492,14 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            VideoRotationSelector(
+                rotationDegrees = batchRotationDegrees,
+                enabled = !isBatchConverting,
+                onRotationChange = { batchRotationDegrees = it }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = stringResource(R.string.brand_protocol_setting),
@@ -521,7 +540,14 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
             Spacer(modifier = Modifier.height(16.dp))
 
             Button(
-                onClick = { viewModel.startBatchVideoToLivePhoto(context, batchClipLimitMs, batchCoverMode) },
+                onClick = {
+                    viewModel.startBatchVideoToLivePhoto(
+                        context = context,
+                        maxClipDurationMs = batchClipLimitMs,
+                        coverMode = batchCoverMode,
+                        clockwiseRotationDegrees = batchRotationDegrees
+                    )
+                },
                 enabled = !isBatchConverting && batchVideoQueue.isNotEmpty(),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().height(54.dp)
@@ -571,9 +597,9 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
                                 DebugLogManager.interaction("ConvertScreen", "Click Synthesize Multiple Images: count=${multiImageUris.size}")
                                 viewModel.generateFromMultipleImages(context, multiImageUris, title)
                             } else if (pairImageUri != null && pairVideoUri != null) {
-                                DebugLogManager.interaction("ConvertScreen", "Click Synthesize Live Photo: title=$title")
+                                DebugLogManager.interaction("ConvertScreen", "Click Synthesize Live Photo: title=$title, rotation=$rotationDegrees")
                                 viewModel.setCustomCover(pairImageUri!!)
-                                viewModel.generateLivePhoto(context, title)
+                                viewModel.generateLivePhoto(context, title, rotationDegrees)
                             }
                         },
                         enabled = !isGenerating && (pairImageUri != null) && (pairVideoUri != null || multiImageUris.isNotEmpty())
@@ -634,6 +660,7 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
                             previewSeekTimeMs = previewSeekTimeMs,
                             isBoundaryPreview = isBoundaryPreview,
                             isPausedExternal = isGenerating,
+                            rotationDegrees = rotationDegrees,
                             onClearPreviewSeek = {
                                 previewSeekTimeMs = null
                                 isBoundaryPreview = false
@@ -685,6 +712,15 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
                             )
                         }
                     }
+                }
+
+                if (pairVideoUri != null) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    VideoRotationSelector(
+                        rotationDegrees = rotationDegrees,
+                        enabled = !isGenerating,
+                        onRotationChange = { rotationDegrees = it }
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -751,8 +787,8 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
 
                 TextButton(
                     onClick = {
-                        DebugLogManager.interaction("ConvertScreen", "Click Save LivePhoto: title=$title")
-                        viewModel.generateLivePhoto(context, title)
+                        DebugLogManager.interaction("ConvertScreen", "Click Save LivePhoto: title=$title, rotation=$rotationDegrees")
+                        viewModel.generateLivePhoto(context, title, rotationDegrees)
                     },
                     enabled = !isGenerating
                 ) {
@@ -780,6 +816,7 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
                     previewSeekTimeMs = previewSeekTimeMs,
                     isBoundaryPreview = isBoundaryPreview,
                     isPausedExternal = isGenerating,
+                    rotationDegrees = rotationDegrees,
                     onClearPreviewSeek = {
                         previewSeekTimeMs = null
                         isBoundaryPreview = false
@@ -954,6 +991,14 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            VideoRotationSelector(
+                rotationDegrees = rotationDegrees,
+                enabled = !isGenerating,
+                onRotationChange = { rotationDegrees = it }
+            )
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -1339,6 +1384,7 @@ private fun BatchVideoItemCard(
 private fun BatchVideoPreviewDialog(
     item: LivePhotoViewModel.BatchVideoItem,
     clipLimitMs: Long,
+    rotationDegrees: Int,
     onDismiss: () -> Unit,
     onOpenInTrimmer: () -> Unit
 ) {
@@ -1435,6 +1481,7 @@ private fun BatchVideoPreviewDialog(
                     ExoTextureVideoView(
                         exoPlayer = exoPlayer,
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                        rotationDegrees = rotationDegrees,
                         modifier = Modifier.fillMaxSize()
                     )
                     if (!isPlaying) {
@@ -1474,6 +1521,62 @@ private fun BatchVideoPreviewDialog(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.batch_preview_open_trimmer))
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoRotationSelector(
+    rotationDegrees: Int,
+    enabled: Boolean,
+    onRotationChange: (Int) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = stringResource(R.string.video_rotation_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.video_rotation_desc),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    0 to stringResource(R.string.video_rotation_original),
+                    90 to stringResource(R.string.video_rotation_cw_90),
+                    270 to stringResource(R.string.video_rotation_ccw_90)
+                ).forEach { (degrees, label) ->
+                    FilterChip(
+                        selected = rotationDegrees == degrees,
+                        onClick = {
+                            if (enabled) {
+                                DebugLogManager.interaction("ConvertScreen", "Selected video rotation: $degrees° clockwise")
+                                onRotationChange(degrees)
+                            }
+                        },
+                        enabled = enabled,
+                        label = { Text(label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
                 }
             }
         }

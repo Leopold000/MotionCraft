@@ -251,6 +251,11 @@
     <string name="btn_pick_video_folder">Выбрать всю папку</string>
     <string name="btn_pick_cover_file">Обложка из файла (оригинал)</string>
     <string name="batch_video_title">Пакетная конвертация видео</string>
+    <string name="video_rotation_title">Поворот видео (вертикальный экспорт)</string>
+    <string name="video_rotation_desc">Поверните горизонтальное видео на 90° по или против часовой стрелки и экспортируйте как вертикальное живое фото. Обложка повернется вместе с ним.</string>
+    <string name="video_rotation_original">Исходный</string>
+    <string name="video_rotation_cw_90">По часовой 90°</string>
+    <string name="video_rotation_ccw_90">Против часовой 90°</string>
     <string name="batch_video_count">В очереди: %1$d</string>
     <string name="batch_clip_duration_label">Длительность фрагмента</string>
     <string name="batch_clip_3s">3 сек</string>

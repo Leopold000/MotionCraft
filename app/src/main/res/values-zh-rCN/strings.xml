@@ -251,6 +251,11 @@
     <string name="btn_pick_video_folder">按整个文件夹导入</string>
     <string name="btn_pick_cover_file">从文件直选封面（保元数据）</string>
     <string name="batch_video_title">批量视频转实况</string>
+    <string name="video_rotation_title">视频旋转（竖幅导出）</string>
+    <string name="video_rotation_desc">将横屏视频顺时针或逆时针旋转 90° 后导出为竖屏实况照片，封面帧会同步旋转。</string>
+    <string name="video_rotation_original">原始方向</string>
+    <string name="video_rotation_cw_90">顺时针 90°</string>
+    <string name="video_rotation_ccw_90">逆时针 90°</string>
     <string name="batch_video_count">已添加 %1$d 个视频</string>
     <string name="batch_clip_duration_label">每段截取长度</string>
     <string name="batch_clip_3s">前 3 秒</string>

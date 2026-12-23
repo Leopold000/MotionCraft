@@ -82,8 +82,23 @@ object MotionPhotoHelper {
     ): Boolean =
         LivePhotoProtocolPacker.packageLivePhoto(coverFile, videoFile, outputFile, presentationTimestampUs, LivePhotoBrandMode.FUSION)
 
-    fun trimVideo(context: Context, inputUri: Uri, outputFile: File, startMs: Long, endMs: Long): Boolean =
-        VideoProcessor.trimVideo(context, inputUri, outputFile, startMs, endMs)
+    fun trimVideo(
+        context: Context,
+        inputUri: Uri,
+        outputFile: File,
+        startMs: Long,
+        endMs: Long,
+        clockwiseRotationDegrees: Int = 0
+    ): Boolean =
+        VideoProcessor.trimVideo(
+            context = context,
+            inputUri = inputUri,
+            outputFile = outputFile,
+            startMs = startMs,
+            endMs = endMs,
+            includeAudio = true,
+            clockwiseRotationDegrees = clockwiseRotationDegrees
+        )
 
     suspend fun encodeImagesToVideo(context: Context, imageUris: List<Uri>, outputFile: File, durationMsPerFrame: Long = 300): Boolean =
         VideoProcessor.encodeImagesToVideo(context, imageUris, outputFile, durationMsPerFrame)

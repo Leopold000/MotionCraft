@@ -428,12 +428,13 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
         _customCoverUri.value = uri
     }
 
-    fun generateLivePhoto(context: Context, title: String) {
+    fun generateLivePhoto(context: Context, title: String, clockwiseRotationDegrees: Int = 0) {
         val videoUri = _selectedVideoUri.value ?: return
         val start = _trimStartMs.value
         val end = _trimEndMs.value
         val customCover = _customCoverUri.value
         val extractedFrame = _extractedCoverFrame.value
+        val rotationDegrees = com.example.core.media.VideoProcessor.normalizeRotationDegrees(clockwiseRotationDegrees)
 
         _isGenerating.value = true
         _generationResult.value = null
@@ -453,7 +454,12 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                     val rawCoverTemp = File(context.cacheDir, "raw_cover_${timestamp}.tmp")
                     val converted = withContext(Dispatchers.IO) {
                         try {
-                            com.example.core.media.ImageProcessor.ensureJpegCover(context, customCover, rawCoverTemp, coverFile)
+                            val coverOk = com.example.core.media.ImageProcessor.ensureJpegCover(context, customCover, rawCoverTemp, coverFile)
+                            if (coverOk && rotationDegrees != 0) {
+                                com.example.core.media.ImageProcessor.rotateJpegCover(coverFile, rotationDegrees)
+                            } else {
+                                coverOk
+                            }
                         } finally {
                             rawCoverTemp.delete()
                         }
@@ -464,8 +470,13 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                 } else {
                     val targetCoverTime = _coverTimeMs.value.coerceIn(start, end)
                     val coverBmp = withContext(Dispatchers.IO) {
-                        MotionPhotoHelper.extractVideoFrame(context, videoUri, targetCoverTime)
+                        val rawFrame = MotionPhotoHelper.extractVideoFrame(context, videoUri, targetCoverTime)
                             ?: extractedFrame
+                        if (rawFrame != null && !rawFrame.isRecycled && rotationDegrees != 0) {
+                            com.example.core.media.VideoProcessor.rotateBitmap(rawFrame, rotationDegrees)
+                        } else {
+                            rawFrame
+                        }
                     }
                     if (coverBmp != null && !coverBmp.isRecycled) {
                         withContext(Dispatchers.IO) {
@@ -486,7 +497,14 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val videoFile = File(dir, "${timestamp}_video.mp4")
                 val trimmedSuccess = withContext(Dispatchers.IO) {
-                    MotionPhotoHelper.trimVideo(context, videoUri, videoFile, start, end)
+                    MotionPhotoHelper.trimVideo(
+                        context = context,
+                        inputUri = videoUri,
+                        outputFile = videoFile,
+                        startMs = start,
+                        endMs = end,
+                        clockwiseRotationDegrees = rotationDegrees
+                    )
                 }
 
                 if (!trimmedSuccess) {
@@ -562,7 +580,7 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
-                com.example.util.DebugLogManager.interaction("ConvertScreen", "Generated LivePhoto: $resolvedTitle, duration=${end - start}ms, packaged=$packaged")
+                com.example.util.DebugLogManager.interaction("ConvertScreen", "Generated LivePhoto: $resolvedTitle, duration=${end - start}ms, rotation=${rotationDegrees}°, packaged=$packaged")
 
                 _exportProgressState.value = null
                 _isGenerating.value = false
@@ -1429,10 +1447,12 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
     fun startBatchVideoToLivePhoto(
         context: Context,
         maxClipDurationMs: Long,
-        coverMode: BatchCoverMode
+        coverMode: BatchCoverMode,
+        clockwiseRotationDegrees: Int = 0
     ) {
         val queue = _batchVideoQueue.value
         if (queue.isEmpty() || _isBatchConvertingVideos.value) return
+        val rotationDegrees = com.example.core.media.VideoProcessor.normalizeRotationDegrees(clockwiseRotationDegrees)
         _isBatchConvertingVideos.value = true
         _generationResult.value = null
 
@@ -1463,17 +1483,29 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                             val coverTimeMs = if (coverMode == BatchCoverMode.MIDDLE_FRAME) (endMs / 2L) else 0L
 
                             val coverFile = File(dir, "${timestamp}_cover.jpg")
-                            val coverBmp = MotionPhotoHelper.extractVideoFrame(context, item.uri, coverTimeMs)
+                            val rawCoverBmp = MotionPhotoHelper.extractVideoFrame(context, item.uri, coverTimeMs)
                                 ?: MotionPhotoHelper.extractVideoFrame(context, item.uri, 0L)
-                            if (coverBmp == null || coverBmp.isRecycled) {
+                            if (rawCoverBmp == null || rawCoverBmp.isRecycled) {
                                 return@withContext false
+                            }
+                            val coverBmp = if (rotationDegrees != 0) {
+                                com.example.core.media.VideoProcessor.rotateBitmap(rawCoverBmp, rotationDegrees)
+                            } else {
+                                rawCoverBmp
                             }
                             FileOutputStream(coverFile).use { out ->
                                 coverBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
                             }
 
                             val videoFile = File(dir, "${timestamp}_video.mp4")
-                            val trimmed = MotionPhotoHelper.trimVideo(context, item.uri, videoFile, 0L, endMs)
+                            val trimmed = MotionPhotoHelper.trimVideo(
+                                context = context,
+                                inputUri = item.uri,
+                                outputFile = videoFile,
+                                startMs = 0L,
+                                endMs = endMs,
+                                clockwiseRotationDegrees = rotationDegrees
+                            )
                             if (!trimmed || !videoFile.exists() || videoFile.length() == 0L) {
                                 return@withContext false
                             }

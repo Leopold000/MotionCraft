@@ -251,6 +251,11 @@
     <string name="btn_pick_video_folder">Pick Whole Folder</string>
     <string name="btn_pick_cover_file">Pick Cover from File (Original)</string>
     <string name="batch_video_title">Batch Video to Live Photo</string>
+    <string name="video_rotation_title">Video Rotation (Portrait Export)</string>
+    <string name="video_rotation_desc">Rotate a landscape video 90° clockwise or counterclockwise and export it as a portrait live photo. The cover frame rotates together.</string>
+    <string name="video_rotation_original">Original</string>
+    <string name="video_rotation_cw_90">CW 90°</string>
+    <string name="video_rotation_ccw_90">CCW 90°</string>
     <string name="batch_video_count">%1$d videos queued</string>
     <string name="batch_clip_duration_label">Clip Duration</string>
     <string name="batch_clip_3s">3 sec</string>

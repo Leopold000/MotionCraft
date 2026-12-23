@@ -241,6 +241,168 @@ object ZlcMp4Util {
     fun nonAvHandlers(data: ByteArray): List<String> =
         trackHandlers(data).filter { it !in AV_HANDLERS }
 
+    private data class RawBox(
+        val type: String,
+        val start: Long,
+        val size: Long,
+        val headerSize: Int
+    ) {
+        val payloadStart: Long get() = start + headerSize
+        val end: Long get() = start + size
+    }
+
+    private fun readRawBoxHeader(raf: java.io.RandomAccessFile, pos: Long, limit: Long): RawBox? {
+        if (pos + 8 > limit) return null
+        raf.seek(pos)
+        val header = ByteArray(8)
+        try {
+            raf.readFully(header)
+        } catch (_: Exception) {
+            return null
+        }
+        val type = String(header, 4, 4, Charsets.ISO_8859_1)
+        if (type.any { it.code < 0x20 || it.code > 0x7E }) return null
+        val size32 = ZlcBinaryUtils.readU32BE(header, 0)
+        var headerSize = 8
+        val size: Long = when (size32) {
+            1L -> {
+                if (pos + 16 > limit) return null
+                val ext = ByteArray(8)
+                raf.readFully(ext)
+                headerSize = 16
+                ZlcBinaryUtils.readU64BE(ext, 0)
+            }
+            0L -> limit - pos
+            else -> size32
+        }
+        if (size < headerSize || pos + size > limit) return null
+        return RawBox(type, pos, size, headerSize)
+    }
+
+    private fun findVideoTkhdMatrixOffset(raf: java.io.RandomAccessFile, trak: RawBox): Long {
+        var tkhd: RawBox? = null
+        var mdia: RawBox? = null
+        var pos = trak.payloadStart
+        while (pos + 8 <= trak.end) {
+            val box = readRawBoxHeader(raf, pos, trak.end) ?: break
+            when (box.type) {
+                "tkhd" -> tkhd = box
+                "mdia" -> mdia = box
+            }
+            pos = box.end
+        }
+        val mdiaBox = mdia ?: return -1L
+        var isVideo = false
+        var p = mdiaBox.payloadStart
+        while (p + 8 <= mdiaBox.end) {
+            val box = readRawBoxHeader(raf, p, mdiaBox.end) ?: break
+            if (box.type == "hdlr" && box.payloadStart + 12 <= box.end) {
+                raf.seek(box.payloadStart + 8)
+                val handler = ByteArray(4)
+                raf.readFully(handler)
+                if (String(handler, Charsets.ISO_8859_1) == "vide") isVideo = true
+            }
+            p = box.end
+        }
+        if (!isVideo) return -1L
+        val tk = tkhd ?: return -1L
+        val matrixOffset = tk.end - 8 - 36
+        return if (matrixOffset >= tk.payloadStart) matrixOffset else -1L
+    }
+
+    private fun buildRotationMatrix(degrees: Int): ByteArray {
+        var a = 0x00010000L
+        var b = 0L
+        var c = 0L
+        var d = 0x00010000L
+        when (((degrees % 360) + 360) % 360) {
+            90 -> {
+                a = 0L
+                b = 0x00010000L
+                c = 0xFFFF0000L
+                d = 0L
+            }
+            180 -> {
+                a = 0xFFFF0000L
+                d = 0xFFFF0000L
+            }
+            270 -> {
+                a = 0L
+                b = 0xFFFF0000L
+                c = 0x00010000L
+                d = 0L
+            }
+        }
+        val m = ByteArray(36)
+        ZlcBinaryUtils.putU32BE(m, 0, a)
+        ZlcBinaryUtils.putU32BE(m, 4, b)
+        ZlcBinaryUtils.putU32BE(m, 8, 0L)
+        ZlcBinaryUtils.putU32BE(m, 12, c)
+        ZlcBinaryUtils.putU32BE(m, 16, d)
+        ZlcBinaryUtils.putU32BE(m, 20, 0L)
+        ZlcBinaryUtils.putU32BE(m, 24, 0L)
+        ZlcBinaryUtils.putU32BE(m, 28, 0L)
+        ZlcBinaryUtils.putU32BE(m, 32, 0x40000000L)
+        return m
+    }
+
+    /**
+     * Adds [clockwiseDegrees] to the existing display rotation of the first video track by rewriting
+     * the 36-byte tkhd composition matrix in place. No media data is touched and the file size does not change.
+     * Works even for files that MediaMuxer cannot remux (HDR/HEVC/odd audio tracks, etc.).
+     */
+    fun rotateVideoTrackClockwise(file: File, clockwiseDegrees: Int): Boolean {
+        val delta = ((clockwiseDegrees % 360) + 360) % 360
+        if (delta == 0) return true
+        if (!file.exists() || file.length() < 16) return false
+        return try {
+            java.io.RandomAccessFile(file, "rw").use { raf ->
+                val length = raf.length()
+                var pos = 0L
+                var moov: RawBox? = null
+                while (pos + 8 <= length) {
+                    val box = readRawBoxHeader(raf, pos, length) ?: break
+                    if (box.type == "moov") {
+                        moov = box
+                        break
+                    }
+                    pos = box.end
+                }
+                val moovBox = moov ?: return false
+                var matrixOffset = -1L
+                var p = moovBox.payloadStart
+                while (p + 8 <= moovBox.end) {
+                    val box = readRawBoxHeader(raf, p, moovBox.end) ?: break
+                    if (box.type == "trak") {
+                        val off = findVideoTkhdMatrixOffset(raf, box)
+                        if (off >= 0L) {
+                            matrixOffset = off
+                            break
+                        }
+                    }
+                    p = box.end
+                }
+                if (matrixOffset < 0L) return false
+                val current = ByteArray(36)
+                raf.seek(matrixOffset)
+                raf.readFully(current)
+                val a = ZlcBinaryUtils.readI32BE(current, 0) / 65536.0
+                val b = ZlcBinaryUtils.readI32BE(current, 4) / 65536.0
+                val existing = if (kotlin.math.abs(a) < 1e-6 && kotlin.math.abs(b) < 1e-6) {
+                    0
+                } else {
+                    ((round(atan2(b, a) * (180.0 / Math.PI)).toInt() % 360) + 360) % 360
+                }
+                val target = (existing + delta) % 360
+                raf.seek(matrixOffset)
+                raf.write(buildRotationMatrix(target))
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun inspectVideo(mp4Bytes: ByteArray): MutableMap<String, Any?> {
         val info = mutableMapOf<String, Any?>(
             "codec" to null,

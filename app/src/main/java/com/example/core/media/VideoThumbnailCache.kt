@@ -23,8 +23,9 @@ object VideoThumbnailCache {
 
     private fun getCacheKey(uri: Uri, timeMs: Long, targetWidth: Int, targetHeight: Int): String {
         val roundedMs = ((timeMs + 25L) / 50L) * 50L
-        val normW = if (targetWidth > 0) targetWidth else 960
-        val normH = if (targetHeight > 0) targetHeight else 960
+        // 0x0 marks the unscaled full-resolution frame cache entry.
+        val normW = if (targetWidth > 0) targetWidth else 0
+        val normH = if (targetHeight > 0) targetHeight else 0
         return "${uri}_${roundedMs}_${normW}x${normH}"
     }
 
@@ -80,6 +81,7 @@ object VideoThumbnailCache {
             if (reqW > 0 && reqH > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 retriever.getScaledFrameAtTime(timeUs, option, reqW, reqH)
             } else {
+                // reqW/reqH <= 0: return the decoded frame at original resolution (no downscale).
                 retriever.getFrameAtTime(timeUs, option)
             }
         } catch (_: Exception) {
@@ -94,8 +96,10 @@ object VideoThumbnailCache {
         targetWidth: Int = 960,
         targetHeight: Int = 960
     ): Bitmap? {
-        val effW = if (targetWidth > 0) targetWidth else 960
-        val effH = if (targetHeight > 0) targetHeight else 960
+        // Passing <= 0 for either dimension requests an unscaled frame at the video's native resolution.
+        val fullRes = targetWidth <= 0 || targetHeight <= 0
+        val effW = if (fullRes) 0 else targetWidth
+        val effH = if (fullRes) 0 else targetHeight
 
         val cached = getFromMemory(uri, timeMs, effW, effH)
         if (cached != null && !cached.isRecycled) {

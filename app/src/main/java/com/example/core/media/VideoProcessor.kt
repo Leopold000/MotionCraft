@@ -137,8 +137,9 @@ object VideoProcessor {
         context: Context,
         videoUri: Uri,
         timeMs: Long,
-        targetWidth: Int = 1280,
-        targetHeight: Int = 1280
+        // <= 0 means unscaled full-resolution extraction; previews/thumbnails pass explicit sizes.
+        targetWidth: Int = 0,
+        targetHeight: Int = 0
     ): Bitmap? {
         return VideoThumbnailCache.extractFrameBlocking(
             context = context,

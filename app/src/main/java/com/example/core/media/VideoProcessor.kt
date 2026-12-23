@@ -304,6 +304,9 @@ object VideoProcessor {
             "Starting trimVideo: startMs=$startMs, endMs=$endMs, includeAudio=$includeAudio, clockwiseRotationDegrees=$clockwiseRotationDegrees, transcodeMode=$transcodeMode, out=${outputFile.name}"
         )
         val tempLocalFile = File(context.cacheDir, "temp_src_${System.currentTimeMillis()}.mp4")
+        var geometry = VideoGeometry(0, 0, 0)
+        var extraRotationDegrees = 0
+        var rewriteForRotation = false
         try {
             if (inputUri.scheme == "file" && inputUri.path != null) {
                 File(inputUri.path!!).copyTo(tempLocalFile, overwrite = true)
@@ -319,9 +322,9 @@ object VideoProcessor {
                 return false
             }
 
-            val geometry = readVideoGeometry(tempLocalFile)
-            val extraRotationDegrees = normalizeRotationDegrees(clockwiseRotationDegrees)
-            val rewriteForRotation = extraRotationDegrees != 0
+            geometry = readVideoGeometry(tempLocalFile)
+            extraRotationDegrees = normalizeRotationDegrees(clockwiseRotationDegrees)
+            rewriteForRotation = extraRotationDegrees != 0
 
             if (tempLocalFile.length() <= 80L * 1024 * 1024) {
                 try {

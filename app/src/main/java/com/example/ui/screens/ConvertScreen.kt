@@ -80,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -913,19 +914,24 @@ fun ConvertScreen(viewModel: LivePhotoViewModel) {
                                 .background(Color.Black),
                             contentAlignment = Alignment.Center
                         ) {
+                            val quarterTurn = rotationDegrees == 90 || rotationDegrees == 270
+                            val coverPreviewModifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { rotationZ = rotationDegrees.toFloat() }
+                            val coverPreviewScale = if (quarterTurn) ContentScale.Fit else ContentScale.Crop
                             if (customCoverUri != null) {
                                 AsyncImage(
                                     model = customCoverUri,
                                     contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                                    contentScale = coverPreviewScale,
+                                    modifier = coverPreviewModifier
                                 )
                             } else if (extractedCoverFrame != null) {
                                 Image(
                                     bitmap = extractedCoverFrame!!.asImageBitmap(),
                                     contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                                    contentScale = coverPreviewScale,
+                                    modifier = coverPreviewModifier
                                 )
                             } else {
                                 Icon(

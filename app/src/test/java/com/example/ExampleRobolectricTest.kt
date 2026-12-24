@@ -149,6 +149,32 @@ class ExampleRobolectricTest {
     }
   }
 
+  @Test
+  fun `package live photo rejects invalid cover without writing output`() {
+    val tmpDir = File(System.getProperty("java.io.tmpdir"), "motioncraft_bad_${System.nanoTime()}").apply { mkdirs() }
+    val badCover = File(tmpDir, "bad_cover.jpg")
+    val video = File(tmpDir, "video.mp4")
+    val out = File(tmpDir, "out.jpg")
+    try {
+      badCover.writeBytes("not a jpeg".toByteArray(Charsets.US_ASCII))
+      video.writeBytes(minimalMp4())
+      assertFalse(
+        MotionPhotoHelper.packageLivePhoto(
+          coverFile = badCover,
+          videoFile = video,
+          outputFile = out,
+          brandMode = LivePhotoBrandMode.XIAOMI
+        )
+      )
+      assertFalse(out.exists())
+    } finally {
+      out.delete()
+      badCover.delete()
+      video.delete()
+      tmpDir.delete()
+    }
+  }
+
   private fun ByteArray.indexOfMpf(): Int {
     for (i in 0 until this.size - 7) {
       if (this[i] == 0xFF.toByte() && this[i + 1] == 0xE2.toByte() &&

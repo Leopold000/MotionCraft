@@ -171,31 +171,6 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun packageLivePhotoRejectsInvalidCoverAndMissingOutput() {
-    val tmpDir = java.io.File(System.getProperty("java.io.tmpdir"), "motioncraft_unit_${System.nanoTime()}")
-    tmpDir.mkdirs()
-    try {
-      val badCover = java.io.File(tmpDir, "bad_cover.jpg")
-      val video = java.io.File(tmpDir, "video.mp4")
-      val out = java.io.File(tmpDir, "out.jpg")
-      badCover.writeBytes("not a jpeg".toByteArray(Charsets.US_ASCII))
-      video.writeBytes(byteArrayOf(0, 0, 0, 16, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()))
-      assertFalse(
-        LivePhotoProtocolPacker.packageLivePhoto(
-          coverFile = badCover,
-          videoFile = video,
-          outputFile = out,
-          brandMode = LivePhotoBrandMode.XIAOMI
-        )
-      )
-      assertFalse(out.exists())
-    } finally {
-      tmpDir.listFiles()?.forEach { it.delete() }
-      tmpDir.delete()
-    }
-  }
-
-  @Test
   fun motionPhotoFilenameAlwaysEndsWithMpJpg() {
     assertEquals("MyVideoMP.jpg", LivePhotoFileName.buildMotionPhotoFileName("MyVideo"))
     assertEquals("MyVideoMP.jpg", LivePhotoFileName.buildMotionPhotoFileName("MyVideo.mp4"))

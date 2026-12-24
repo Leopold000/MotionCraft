@@ -52,7 +52,7 @@ object MotionPhotoHelper {
     fun buildXmpSegment(videoLength: Int, presentationTimestampUs: Long = 0L): ByteArray =
         LivePhotoProtocolPacker.buildFusionXmp(videoLength, presentationTimestampUs)
 
-    fun buildOplusFallbackExifSegment(userComment: String = "{\"oplustag\":8388608}"): ByteArray =
+    fun buildOplusFallbackExifSegment(userComment: String = "Oplus_8388608"): ByteArray =
         LivePhotoProtocolPacker.buildOplusFallbackExifSegment(userComment)
 
     fun injectLivePhotoMetadata(

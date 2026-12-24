@@ -159,13 +159,25 @@ object ZlcXmpTemplate {
 
     fun buildGoogleXmp(ptsUs: Long, gainmapLen: Int?, videoLen: Int): String {
         val head = if (gainmapLen != null) GoogleHeadHdr else GoogleHeadNonHdr
-        val parts = mutableListOf(head.replace("{pts}", ptsUs.toString()), ItemPrimary)
+        val legacyCompatible = head
+            .replace("{pts}", ptsUs.toString())
+            .replace(
+                "GCamera:MotionPhotoPresentationTimestampUs=\"$ptsUs\">",
+                "GCamera:MotionPhotoPresentationTimestampUs=\"$ptsUs\"\n" +
+                    "      GCamera:MicroVideo=\"1\"\n" +
+                    "      GCamera:MicroVideoVersion=\"1\"\n" +
+                    "      GCamera:MicroVideoOffset=\"$videoLen\"\n" +
+                    "      GCamera:MicroVideoPresentationTimestampUs=\"$ptsUs\">"
+            )
+        val parts = mutableListOf(legacyCompatible, ItemPrimary)
         if (gainmapLen != null) {
             parts.add(ItemGainmap.replace("{gainmap_len}", gainmapLen.toString()))
         }
         parts.add(ItemVideo.replace("{video_len}", videoLen.toString()))
         parts.add(Tail)
-        return parts.joinToString("")
+        return "<?xpacket begin=\"\uFEFF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n" +
+            parts.joinToString("") +
+            "<?xpacket end=\"w\"?>"
     }
 
     /** vivo 单文件实况：Google 容器 + VCamera 私有字段，MotionPhoto 恒为 1。 */

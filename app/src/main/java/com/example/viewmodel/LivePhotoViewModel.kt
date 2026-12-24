@@ -562,22 +562,13 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 withContext(Dispatchers.IO) {
-                    val resolver = context.contentResolver
-                    val contentValues = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "$resolvedTitle.jpg")
-                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                    }
-                    val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                    if (uri != null) {
-                        resolver.openOutputStream(uri)?.use { outStream ->
-                            if (packaged) {
-                                combinedFile.inputStream().use { input -> input.copyTo(outStream) }
-                            } else {
-                                coverFile.inputStream().use { input -> input.copyTo(outStream) }
-                            }
-                        }
-                    }
+                    val srcFile = if (packaged) combinedFile else coverFile
+                    com.example.core.protocol.LivePhotoGallerySaver.saveJpegToGallery(
+                        context = context,
+                        sourceFile = srcFile,
+                        displayTitle = resolvedTitle,
+                        motionPhoto = packaged
+                    )
                 }
 
                 com.example.util.DebugLogManager.interaction("ConvertScreen", "Generated LivePhoto: $resolvedTitle, duration=${end - start}ms, rotation=${rotationDegrees}°, packaged=$packaged")
@@ -748,19 +739,13 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 withContext(Dispatchers.IO) {
-                    val resolver = context.contentResolver
-                    val contentValues = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "$resolvedTitle.jpg")
-                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                    }
-                    val galleryUri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                    if (galleryUri != null) {
-                        resolver.openOutputStream(galleryUri)?.use { outStream ->
-                            val srcFile = if (packaged) combinedFile else coverFile
-                            srcFile.inputStream().use { input -> input.copyTo(outStream) }
-                        }
-                    }
+                    val srcFile = if (packaged) combinedFile else coverFile
+                    com.example.core.protocol.LivePhotoGallerySaver.saveJpegToGallery(
+                        context = context,
+                        sourceFile = srcFile,
+                        displayTitle = resolvedTitle,
+                        motionPhoto = packaged
+                    )
                 }
 
                 com.example.util.DebugLogManager.interaction("ConvertScreen", "Paired LivePhoto: $resolvedTitle, packaged=$packaged")
@@ -794,20 +779,13 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 try {
-                    val contentValues = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "${record.title}.jpg")
-                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                    }
-
-                    val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                    if (uri != null) {
-                        context.contentResolver.openOutputStream(uri)?.use { output ->
-                            File(record.coverPath).inputStream().use { input ->
-                                input.copyTo(output)
-                            }
-                        }
-
+                    val savedName = com.example.core.protocol.LivePhotoGallerySaver.saveJpegToGallery(
+                        context = context,
+                        sourceFile = File(record.coverPath),
+                        displayTitle = record.title,
+                        motionPhoto = record.isEmbedded
+                    )
+                    if (savedName != null) {
                         withContext(Dispatchers.Main) {
                             Toast.makeText(context, "已保存到相册", Toast.LENGTH_SHORT).show()
                         }
@@ -844,55 +822,30 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
-                val namespace = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.UTF_8)
-                var xmpBytes = xmpString.toByteArray(Charsets.UTF_8)
-                if (namespace.size + xmpBytes.size + 2 > 65530) {
-                    val maxLen = 65530 - namespace.size - 2
-                    xmpBytes = xmpBytes.sliceArray(0 until maxLen)
-                }
-                val payloadSize = namespace.size + xmpBytes.size
-                val markerSize = payloadSize + 2
-
-                val out = ByteArrayOutputStream(endOfJpeg + markerSize + 2)
-                out.write(0xFF)
-                out.write(0xD8)
-                out.write(0xFF)
-                out.write(0xE1)
-                out.write((markerSize shr 8) and 0xFF)
-                out.write(markerSize and 0xFF)
-                out.write(namespace)
-                out.write(xmpBytes)
-                if (inputBytes.size > 2 && inputBytes[0] == 0xFF.toByte() && inputBytes[1] == 0xD8.toByte()) {
-                    out.write(inputBytes, 2, endOfJpeg - 2)
-                } else {
-                    out.write(inputBytes, 0, endOfJpeg)
-                }
-                if (endOfJpeg < inputBytes.size) {
-                    out.write(inputBytes, endOfJpeg, inputBytes.size - endOfJpeg)
-                }
-
                 val title = "xmp_modified_${System.currentTimeMillis()}"
-                val contentValues = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "$title.jpg")
-                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                        put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
-                    }
+                val jpegPortion = inputBytes.copyOfRange(0, endOfJpeg)
+                val maxXmpBytes = 65530 - "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.UTF_8).size
+                val xmpUtf8 = xmpString.toByteArray(Charsets.UTF_8)
+                val effectiveXmp = if (xmpUtf8.size > maxXmpBytes) {
+                    String(xmpUtf8, 0, maxXmpBytes, Charsets.UTF_8)
+                } else {
+                    xmpString
                 }
-
-                val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                if (uri != null) {
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(out.toByteArray())
-                    }
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        contentValues.clear()
-                        contentValues.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
-                        context.contentResolver.update(uri, contentValues, null, null)
-                    }
+                val updatedJpeg = com.example.core.zlc.ZlcJpegUtil.replaceOrInsertXmp(jpegPortion, effectiveXmp)
+                val outBytes = ByteArrayOutputStream(updatedJpeg.size + (inputBytes.size - endOfJpeg)).apply {
+                    write(updatedJpeg)
+                    if (endOfJpeg < inputBytes.size) write(inputBytes, endOfJpeg, inputBytes.size - endOfJpeg)
+                }.toByteArray()
+                val looksLikeMotionPhoto = xmpString.contains("MotionPhoto") || xmpString.contains("MicroVideo")
+                val savedName = com.example.core.protocol.LivePhotoGallerySaver.saveBytesToGallery(
+                    context = context,
+                    bytes = outBytes,
+                    displayTitle = title,
+                    motionPhoto = looksLikeMotionPhoto
+                )
+                if (savedName != null) {
                     withContext(Dispatchers.Main) {
-                        onResult(true, "保存成功: 已存入系统相册 (Pictures/LivePhotos)")
+                        onResult(true, "保存成功: 已存入系统相册 (Pictures/LivePhotos/$savedName)")
                     }
                 } else {
                     withContext(Dispatchers.Main) {
@@ -1008,25 +961,18 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                     livePhotoDao.insertLivePhoto(record)
                 }
 
-                withContext(Dispatchers.IO) {
-                    val resolver = context.contentResolver
-                    val contentValues = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "$resolvedTitle.jpg")
-                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                    }
-                    val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                    if (uri != null) {
-                        resolver.openOutputStream(uri)?.use { outStream ->
-                            if (packaged) {
-                                combinedFile.inputStream().use { input -> input.copyTo(outStream) }
-                            } else {
-                                coverFile.inputStream().use { input -> input.copyTo(outStream) }
-                            }
-                        }
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "已成功保存至系统相册", Toast.LENGTH_SHORT).show()
-                        }
+                val savedGalleryName = withContext(Dispatchers.IO) {
+                    val srcFile = if (packaged) combinedFile else coverFile
+                    com.example.core.protocol.LivePhotoGallerySaver.saveJpegToGallery(
+                        context = context,
+                        sourceFile = srcFile,
+                        displayTitle = resolvedTitle,
+                        motionPhoto = packaged
+                    )
+                }
+                if (savedGalleryName != null) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "已成功保存至系统相册", Toast.LENGTH_SHORT).show()
                     }
                 }
 
@@ -1530,19 +1476,13 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                             )
                             livePhotoDao.insertLivePhoto(record)
 
-                            val resolver = context.contentResolver
-                            val contentValues = android.content.ContentValues().apply {
-                                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "${item.title}.jpg")
-                                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                            }
-                            val galleryUri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                            if (galleryUri != null) {
-                                resolver.openOutputStream(galleryUri)?.use { outStream ->
-                                    val srcFile = if (packaged) combinedFile else coverFile
-                                    srcFile.inputStream().use { input -> input.copyTo(outStream) }
-                                }
-                            }
+                            val srcFile = if (packaged) combinedFile else coverFile
+                            com.example.core.protocol.LivePhotoGallerySaver.saveJpegToGallery(
+                                context = context,
+                                sourceFile = srcFile,
+                                displayTitle = item.title,
+                                motionPhoto = packaged
+                            )
                             true
                         } catch (e: Exception) {
                             Log.e(TAG, "Batch video item failed: ${item.title}", e)
@@ -1858,19 +1798,13 @@ class LivePhotoViewModel(application: Application) : AndroidViewModel(applicatio
                             com.example.util.DebugLogManager.inspectAndLogLivePhotoContainer("BrandConvert", outMotionFile)
 
                             val targetTag = targetBrand.name.lowercase()
-                            val galleryName = "${item.title}_$targetTag.jpg"
-                            val resolver = context.contentResolver
-                            val contentValues = android.content.ContentValues().apply {
-                                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, galleryName)
-                                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                            }
-                            val galleryUri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                            if (galleryUri != null) {
-                                resolver.openOutputStream(galleryUri)?.use { outStream ->
-                                    outMotionFile.inputStream().use { input -> input.copyTo(outStream) }
-                                }
-                            }
+                            com.example.core.protocol.LivePhotoGallerySaver.saveJpegToGallery(
+                                context = context,
+                                sourceFile = outMotionFile,
+                                displayTitle = item.title,
+                                suffix = "_$targetTag",
+                                motionPhoto = true
+                            )
 
                             if (saveToLibrary) {
                                 tempCleanCover.copyTo(outCoverFile, overwrite = true)

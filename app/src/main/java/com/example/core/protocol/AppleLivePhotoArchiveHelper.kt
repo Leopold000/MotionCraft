@@ -811,8 +811,12 @@ object AppleLivePhotoArchiveHelper {
                         }
                         val ok = ImageProcessor.ensureJpegCover(context, null, rawImg, outJpg)
                         val fileToSave = if (ok && outJpg.exists()) outJpg else rawImg
-                        saveMotionJpegToGallery(context, fileToSave, safeName)
-                        "照片已直接保存至系统相册 (Pictures/LivePhotos/$safeName.jpg)"
+                        val savedName = saveMotionJpegToGallery(context, fileToSave, safeName)
+                        if (savedName != null) {
+                            "照片已直接保存至系统相册 (Pictures/LivePhotos/$savedName)"
+                        } else {
+                            null
+                        }
                     } finally {
                         rawImg.delete()
                         outJpg.delete()
@@ -1269,34 +1273,13 @@ object AppleLivePhotoArchiveHelper {
         successCount
     }
 
-    private fun saveMotionJpegToGallery(context: Context, motionJpegFile: File, displayTitle: String) {
-        try {
-            val resolver = context.contentResolver
-            val safeName = displayTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "LivePhoto_${System.currentTimeMillis()}" }
-            val contentValues = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "$safeName.jpg")
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LivePhotos")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            if (uri != null) {
-                resolver.openOutputStream(uri)?.buffered(64 * 1024)?.use { outStream ->
-                    motionJpegFile.inputStream().buffered(64 * 1024).use { inStream ->
-                        inStream.copyTo(outStream, 64 * 1024)
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    contentValues.clear()
-                    contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, contentValues, null, null)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed saving to MediaStore: ${e.message}")
-        }
+    private fun saveMotionJpegToGallery(context: Context, motionJpegFile: File, displayTitle: String): String? {
+        return LivePhotoGallerySaver.saveJpegToGallery(
+            context = context,
+            sourceFile = motionJpegFile,
+            displayTitle = displayTitle,
+            motionPhoto = true
+        )
     }
 
     /**

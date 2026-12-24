@@ -18,8 +18,8 @@ android {
     applicationId = "com.livemotion.app.auxiaf"
     minSdk = 24
     targetSdk = 35
-    versionCode = 34
-    versionName = "1.3.6"
+    versionCode = 35
+    versionName = "1.3.12"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     
     ndk {

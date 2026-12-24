@@ -9,8 +9,10 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
@@ -29,6 +31,8 @@ import kotlin.coroutines.resume
 
 object VideoProcessor {
     private const val TAG = "VideoProcessor"
+    private const val MAX_LIVE_PHOTO_FRAME_RATE = 30
+    private const val HIGH_FRAME_RATE_THRESHOLD = 30.5
 
     /** Normalizes a user-selected clockwise rotation to 0 / 90 / 180 / 270 degrees. */
     fun normalizeRotationDegrees(degrees: Int): Int {
@@ -270,7 +274,16 @@ object VideoProcessor {
             endMs = endMs,
             includeAudio = includeAudio
         )
-        if (!trimmed || extraRotationDegrees == 0) return trimmed
+        if (!trimmed) return false
+
+        // WeChat / Xiaohongshu and similar third-party live photo consumers reject videos above
+        // 30fps. Normalize high frame rate clips to H.264/AAC <=30fps and bake the requested
+        // rotation into that same transcode pass when needed.
+        if (normalizeHighFrameRateIfNeeded(context, outputFile, includeAudio, extraRotationDegrees)) {
+            return true
+        }
+
+        if (extraRotationDegrees == 0) return true
         if (ZlcMp4Util.rotateVideoTrackClockwise(outputFile, extraRotationDegrees)) {
             DebugLogManager.i(
                 TAG,
@@ -295,6 +308,137 @@ object VideoProcessor {
         rotatedTmp.delete()
         DebugLogManager.w(TAG, "Rotation fallback failed for ${outputFile.name}")
         return true
+    }
+
+    private fun normalizeHighFrameRateIfNeeded(
+        context: Context,
+        videoFile: File,
+        includeAudio: Boolean,
+        clockwiseRotationDegrees: Int
+    ): Boolean {
+        if (!videoFile.exists() || videoFile.length() <= 512L) return false
+        val sourceFps = readVideoFrameRate(context, Uri.fromFile(videoFile), videoFile)
+        if (sourceFps <= HIGH_FRAME_RATE_THRESHOLD) return false
+
+        val cacheDir = videoFile.parentFile ?: context.cacheDir
+        val normalizedTmp = File(cacheDir, "fps30_${System.currentTimeMillis()}_${videoFile.name}")
+        val ok = try {
+            transcodeToStandardMp4Sync(
+                context = context,
+                inputUri = Uri.fromFile(videoFile),
+                outputFile = normalizedTmp,
+                includeAudio = includeAudio,
+                clockwiseRotationDegrees = clockwiseRotationDegrees,
+                maxFrameRate = MAX_LIVE_PHOTO_FRAME_RATE
+            )
+        } catch (e: Exception) {
+            DebugLogManager.w(TAG, "High frame rate transcode error: ${e.message}")
+            false
+        }
+        return try {
+            if (ok && normalizedTmp.exists() && normalizedTmp.length() > 512L) {
+                normalizedTmp.copyTo(videoFile, overwrite = true)
+                DebugLogManager.i(
+                    TAG,
+                    "Normalized live photo video frame rate: ${"%.2f".format(sourceFps)}fps -> <=$MAX_LIVE_PHOTO_FRAME_RATE fps (rotation=$clockwiseRotationDegrees)"
+                )
+                true
+            } else {
+                DebugLogManager.w(
+                    TAG,
+                    "High frame rate normalization failed (source=${"%.2f".format(sourceFps)}fps); keeping original video"
+                )
+                false
+            }
+        } finally {
+            try {
+                normalizedTmp.delete()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun readVideoFrameRate(context: Context, uri: Uri, localFile: File? = null): Double {
+        val file = localFile ?: if (uri.scheme == "file" && uri.path != null) File(uri.path!!) else null
+        if (file != null && file.exists() && file.length() in 64L..(80L * 1024 * 1024)) {
+            try {
+                val fps = ZlcMp4Util.videoFrameRate(file.readBytes())
+                if (fps > 0.0) return fps
+            } catch (_: Exception) {}
+        }
+
+        val extractor = MediaExtractor()
+        try {
+            var dataSet = false
+            if (file != null && file.exists()) {
+                extractor.setDataSource(file.absolutePath)
+                dataSet = true
+            } else {
+                try {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        extractor.setDataSource(pfd.fileDescriptor)
+                        dataSet = true
+                    }
+                } catch (_: Exception) {}
+                if (!dataSet) {
+                    extractor.setDataSource(context, uri, null)
+                    dataSet = true
+                }
+            }
+            if (dataSet) {
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                    if (!mime.startsWith("video/")) continue
+                    for (key in arrayOf(MediaFormat.KEY_FRAME_RATE, "capture-rate")) {
+                        if (!format.containsKey(key)) continue
+                        val value = try {
+                            format.getFloat(key).toDouble()
+                        } catch (_: Exception) {
+                            try {
+                                format.getInteger(key).toDouble()
+                            } catch (_: Exception) {
+                                0.0
+                            }
+                        }
+                        if (value > 0.0) return value
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Exception) {}
+        }
+
+        val retriever = MediaMetadataRetriever()
+        var result = 0.0
+        try {
+            if (file != null && file.exists()) {
+                retriever.setDataSource(file.absolutePath)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            val capture = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                ?.toDoubleOrNull() ?: 0.0
+            if (capture > 0.0) {
+                result = capture
+            } else if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val frameCount = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                    ?.toDoubleOrNull() ?: 0.0
+                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toDoubleOrNull() ?: 0.0
+                if (frameCount > 0.0 && durationMs > 0.0) {
+                    result = frameCount * 1000.0 / durationMs
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {}
+        }
+        return result
     }
 
     private fun trimVideoInternal(
@@ -666,7 +810,8 @@ object VideoProcessor {
         startMs: Long = 0L,
         endMs: Long = 0L,
         includeAudio: Boolean = true,
-        clockwiseRotationDegrees: Int = 0
+        clockwiseRotationDegrees: Int = 0,
+        maxFrameRate: Int = MAX_LIVE_PHOTO_FRAME_RATE
     ): Boolean {
         var tempQtFile: File? = null
         val effectiveUri: Uri = try {
@@ -692,6 +837,17 @@ object VideoProcessor {
             inputUri
         }
 
+        val sourceFrameRate = readVideoFrameRate(context, effectiveUri)
+        val frameDropToRate = if (maxFrameRate > 0 && sourceFrameRate > maxFrameRate + 0.5) {
+            DebugLogManager.i(
+                TAG,
+                "Capping transcoded video frame rate: ${"%.2f".format(sourceFrameRate)}fps -> ${maxFrameRate}fps"
+            )
+            maxFrameRate.toFloat()
+        } else {
+            0f
+        }
+
         val ok = runSingleTransformerPass(
             context = context,
             inputUri = effectiveUri,
@@ -699,7 +855,8 @@ object VideoProcessor {
             startMs = startMs,
             endMs = endMs,
             includeAudio = includeAudio,
-            clockwiseRotationDegrees = clockwiseRotationDegrees
+            clockwiseRotationDegrees = clockwiseRotationDegrees,
+            frameDropToRate = frameDropToRate
         )
         if (ok) {
             tempQtFile?.delete()
@@ -715,7 +872,8 @@ object VideoProcessor {
                 startMs = startMs,
                 endMs = endMs,
                 includeAudio = false,
-                clockwiseRotationDegrees = clockwiseRotationDegrees
+                clockwiseRotationDegrees = clockwiseRotationDegrees,
+                frameDropToRate = frameDropToRate
             )
             tempQtFile?.delete()
             return retryNoAudio
@@ -731,7 +889,8 @@ object VideoProcessor {
         startMs: Long,
         endMs: Long,
         includeAudio: Boolean,
-        clockwiseRotationDegrees: Int = 0
+        clockwiseRotationDegrees: Int = 0,
+        frameDropToRate: Float = 0f
     ): Boolean {
         return try {
             if (outputFile.exists()) outputFile.delete()
@@ -761,20 +920,22 @@ object VideoProcessor {
                     // MediaMuxer.setOrientationHint uses clockwise degrees, while
                     // Media3 ScaleAndRotateTransformation uses counterclockwise degrees.
                     val media3Rotation = (360 - normalizeRotationDegrees(clockwiseRotationDegrees)) % 360
-                    val rotationEffects = if (media3Rotation != 0) {
-                        listOf(
+                    val videoEffects = mutableListOf<Effect>()
+                    if (frameDropToRate > 0f) {
+                        videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(frameDropToRate))
+                    }
+                    if (media3Rotation != 0) {
+                        videoEffects.add(
                             ScaleAndRotateTransformation.Builder()
                                 .setRotationDegrees(media3Rotation.toFloat())
                                 .build()
                         )
-                    } else {
-                        emptyList()
                     }
                     val editedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
                         .setRemoveAudio(!includeAudio)
                         .apply {
-                            if (rotationEffects.isNotEmpty()) {
-                                setEffects(Effects(emptyList(), rotationEffects))
+                            if (videoEffects.isNotEmpty()) {
+                                setEffects(Effects(emptyList(), videoEffects))
                             }
                         }
                         .build()
@@ -803,7 +964,7 @@ object VideoProcessor {
                 }
             }
 
-            latch.await(45, java.util.concurrent.TimeUnit.SECONDS)
+            latch.await(180, java.util.concurrent.TimeUnit.SECONDS)
             successRef.get() && outputFile.exists() && outputFile.length() > 512L
         } catch (e: Exception) {
             DebugLogManager.w(TAG, "runSingleTransformerPass interrupted: ${e.message}")

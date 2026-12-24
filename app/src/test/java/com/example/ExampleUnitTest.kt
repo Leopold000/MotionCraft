@@ -5,6 +5,7 @@ import com.example.core.protocol.LivePhotoFileName
 import com.example.core.protocol.LivePhotoProtocolPacker
 import com.example.core.zlc.ZlcExifUtil
 import com.example.core.zlc.ZlcJpegUtil
+import com.example.core.zlc.ZlcMp4Util
 import com.example.util.MotionPhotoHelper
 import org.junit.Assert.*
 import org.junit.Test
@@ -168,6 +169,46 @@ class ExampleUnitTest {
     assertTrue(updated.size > base.size)
     assertTrue(ZlcExifUtil.hasIfd0ByteTag(updated, ZlcExifUtil.TAG_XIAOMI_MICRO_VIDEO, 1))
     assertTrue(ZlcExifUtil.userCommentContains(updated, "Oplus_8388608"))
+  }
+
+  private fun be32(value: Int): ByteArray = byteArrayOf(
+    ((value ushr 24) and 0xFF).toByte(),
+    ((value ushr 16) and 0xFF).toByte(),
+    ((value ushr 8) and 0xFF).toByte(),
+    (value and 0xFF).toByte(),
+  )
+
+  private fun mp4Box(type: String, payload: ByteArray): ByteArray {
+    val size = 8 + payload.size
+    val out = java.io.ByteArrayOutputStream(size)
+    out.write(be32(size))
+    out.write(type.toByteArray(Charsets.ISO_8859_1))
+    out.write(payload)
+    return out.toByteArray()
+  }
+
+  private fun mp4WithVideoFrameRate(timescale: Int, sampleCount: Int, sampleDelta: Int): ByteArray {
+    val ftyp = mp4Box("ftyp", "isom".toByteArray(Charsets.ISO_8859_1) + ByteArray(4))
+    val hdlr = mp4Box("hdlr", ByteArray(8) + "vide".toByteArray(Charsets.ISO_8859_1) + ByteArray(13))
+    val mdhd = mp4Box(
+      "mdhd",
+      ByteArray(4) + ByteArray(8) + be32(timescale) + be32(sampleCount * sampleDelta) + ByteArray(4)
+    )
+    val stts = mp4Box("stts", ByteArray(4) + be32(1) + be32(sampleCount) + be32(sampleDelta))
+    val stbl = mp4Box("stbl", stts)
+    val minf = mp4Box("minf", stbl)
+    val mdia = mp4Box("mdia", hdlr + mdhd + minf)
+    val trak = mp4Box("trak", mdia)
+    val moov = mp4Box("moov", trak)
+    return ftyp + moov
+  }
+
+  @Test
+  fun videoFrameRateParsesMdhdAndStts() {
+    assertEquals(60.0, ZlcMp4Util.videoFrameRate(mp4WithVideoFrameRate(60000, 120, 1000)), 0.001)
+    assertEquals(29.97, ZlcMp4Util.videoFrameRate(mp4WithVideoFrameRate(30000, 30, 1001)), 0.02)
+    assertEquals(25.0, ZlcMp4Util.videoFrameRate(mp4WithVideoFrameRate(25000, 50, 1000)), 0.001)
+    assertEquals(0.0, ZlcMp4Util.videoFrameRate(byteArrayOf(0, 0, 0, 8)), 0.001)
   }
 
   @Test

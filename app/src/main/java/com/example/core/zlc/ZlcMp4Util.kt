@@ -962,6 +962,60 @@ object ZlcMp4Util {
     }
 
     /**
+     * Returns the average frame rate of the first video track parsed from mdhd/stts,
+     * or 0.0 when the container does not expose timing information.
+     */
+    fun videoFrameRate(data: ByteArray): Double {
+        if (!hasFtyp(data)) return 0.0
+        val moov = findTopLevelBox(data, "moov") ?: return 0.0
+        for (b in iterBoxes(data, moov.payloadStart, moov.end)) {
+            if (b.type != "trak") continue
+            val trak = walkInto(data, b.start, b.size, b.headerSize, setOf("mdia", "minf", "stbl")).toList()
+            val hdlr = trak.firstOrNull { it.type == "hdlr" } ?: continue
+            if (hdlr.payloadStart + 12 > data.size) continue
+            val handler = String(data, hdlr.payloadStart + 8, 4, Charsets.ISO_8859_1)
+            if (handler != "vide") continue
+
+            val mdhd = trak.firstOrNull { it.type == "mdhd" } ?: continue
+            val stts = trak.firstOrNull { it.type == "stts" } ?: continue
+            val mdhdStart = mdhd.payloadStart
+            if (mdhdStart + 4 > mdhd.end) continue
+            val version = data[mdhdStart].toInt() and 0xFF
+            val timescale: Long = if (version == 1) {
+                if (mdhdStart + 24 > mdhd.end) continue
+                ZlcBinaryUtils.readU32BE(data, mdhdStart + 20)
+            } else {
+                if (mdhdStart + 16 > mdhd.end) continue
+                ZlcBinaryUtils.readU32BE(data, mdhdStart + 12)
+            }
+            if (timescale <= 0L) continue
+
+            val sttsStart = stts.payloadStart
+            if (sttsStart + 8 > stts.end) continue
+            val entryCount = ZlcBinaryUtils.readU32BE(data, sttsStart + 4).toInt()
+            if (entryCount <= 0 || entryCount > 1_000_000) continue
+            var totalSamples = 0L
+            var totalTicks = 0.0
+            var pos = sttsStart + 8
+            for (i in 0 until entryCount) {
+                if (pos + 8 > stts.end) break
+                val count = ZlcBinaryUtils.readU32BE(data, pos)
+                val delta = ZlcBinaryUtils.readU32BE(data, pos + 4)
+                if (count > 0L) {
+                    totalSamples += count
+                    totalTicks += count.toDouble() * delta.toDouble()
+                }
+                pos += 8
+            }
+            if (totalSamples > 0L && totalTicks > 0.0) {
+                val fps = totalSamples.toDouble() * timescale.toDouble() / totalTicks
+                if (fps.isFinite() && fps > 0.0) return fps
+            }
+        }
+        return 0.0
+    }
+
+    /**
      * 直接从 QuickTime MOV / MP4 字节流解析 PCM 音轨（支持 iPhone Live Photo 常见的 lpcm v2、sowt、twos、in24、fl32），
      * 并统一转换为 16-bit Little-Endian PCM，供 MediaCodec AAC 编码器合成标准音轨。
      */

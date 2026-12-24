@@ -1359,7 +1359,7 @@ object ZlcMp4Util {
                 }
             }
             if (videoSrcTrack < 0) {
-                return normalizeMovToMp4(mp4Bytes)
+                return qtSourceBytes
             }
 
             val rotation = inspectVideo(qtSourceBytes)["rotation"] as? Int ?: 0
@@ -1442,9 +1442,11 @@ object ZlcMp4Util {
             muxer = null
 
             val out = outFile.readBytes()
-            if (out.size > 64 && hasFtyp(out)) out else normalizeMovToMp4(mp4Bytes)
+            if (out.size > 64 && hasFtyp(out)) out else qtSourceBytes
         } catch (_: Exception) {
-            normalizeMovToMp4(mp4Bytes)
+            // Keep a valid QuickTime source instead of rebranding it as ISO MP4 with
+            // QuickTime-only sample entries (which can make the file unreadable).
+            qtSourceBytes
         } finally {
             if (muxer != null) {
                 try { if (started) muxer.stop() } catch (_: Exception) {}

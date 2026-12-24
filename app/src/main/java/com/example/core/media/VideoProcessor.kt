@@ -9,19 +9,19 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.provider.MediaStore
-import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
-import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.example.core.zlc.ZlcMp4Util
 import com.example.util.DebugLogManager
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -31,8 +31,7 @@ import kotlin.coroutines.resume
 
 object VideoProcessor {
     private const val TAG = "VideoProcessor"
-    private const val MAX_LIVE_PHOTO_FRAME_RATE = 30
-    private const val HIGH_FRAME_RATE_THRESHOLD = 30.5
+    private const val QUICKTIME_TRANSCODE_BITRATE = 16_000_000
 
     /** Normalizes a user-selected clockwise rotation to 0 / 90 / 180 / 270 degrees. */
     fun normalizeRotationDegrees(degrees: Int): Int {
@@ -274,16 +273,7 @@ object VideoProcessor {
             endMs = endMs,
             includeAudio = includeAudio
         )
-        if (!trimmed) return false
-
-        // WeChat / Xiaohongshu and similar third-party live photo consumers reject videos above
-        // 30fps. Normalize high frame rate clips to H.264/AAC <=30fps and bake the requested
-        // rotation into that same transcode pass when needed.
-        if (normalizeHighFrameRateIfNeeded(context, outputFile, includeAudio, extraRotationDegrees)) {
-            return true
-        }
-
-        if (extraRotationDegrees == 0) return true
+        if (!trimmed || extraRotationDegrees == 0) return trimmed
         if (ZlcMp4Util.rotateVideoTrackClockwise(outputFile, extraRotationDegrees)) {
             DebugLogManager.i(
                 TAG,
@@ -308,137 +298,6 @@ object VideoProcessor {
         rotatedTmp.delete()
         DebugLogManager.w(TAG, "Rotation fallback failed for ${outputFile.name}")
         return true
-    }
-
-    private fun normalizeHighFrameRateIfNeeded(
-        context: Context,
-        videoFile: File,
-        includeAudio: Boolean,
-        clockwiseRotationDegrees: Int
-    ): Boolean {
-        if (!videoFile.exists() || videoFile.length() <= 512L) return false
-        val sourceFps = readVideoFrameRate(context, Uri.fromFile(videoFile), videoFile)
-        if (sourceFps <= HIGH_FRAME_RATE_THRESHOLD) return false
-
-        val cacheDir = videoFile.parentFile ?: context.cacheDir
-        val normalizedTmp = File(cacheDir, "fps30_${System.currentTimeMillis()}_${videoFile.name}")
-        val ok = try {
-            transcodeToStandardMp4Sync(
-                context = context,
-                inputUri = Uri.fromFile(videoFile),
-                outputFile = normalizedTmp,
-                includeAudio = includeAudio,
-                clockwiseRotationDegrees = clockwiseRotationDegrees,
-                maxFrameRate = MAX_LIVE_PHOTO_FRAME_RATE
-            )
-        } catch (e: Exception) {
-            DebugLogManager.w(TAG, "High frame rate transcode error: ${e.message}")
-            false
-        }
-        return try {
-            if (ok && normalizedTmp.exists() && normalizedTmp.length() > 512L) {
-                normalizedTmp.copyTo(videoFile, overwrite = true)
-                DebugLogManager.i(
-                    TAG,
-                    "Normalized live photo video frame rate: ${"%.2f".format(sourceFps)}fps -> <=$MAX_LIVE_PHOTO_FRAME_RATE fps (rotation=$clockwiseRotationDegrees)"
-                )
-                true
-            } else {
-                DebugLogManager.w(
-                    TAG,
-                    "High frame rate normalization failed (source=${"%.2f".format(sourceFps)}fps); keeping original video"
-                )
-                false
-            }
-        } finally {
-            try {
-                normalizedTmp.delete()
-            } catch (_: Exception) {}
-        }
-    }
-
-    private fun readVideoFrameRate(context: Context, uri: Uri, localFile: File? = null): Double {
-        val file = localFile ?: if (uri.scheme == "file" && uri.path != null) File(uri.path!!) else null
-        if (file != null && file.exists() && file.length() in 64L..(80L * 1024 * 1024)) {
-            try {
-                val fps = ZlcMp4Util.videoFrameRate(file.readBytes())
-                if (fps > 0.0) return fps
-            } catch (_: Exception) {}
-        }
-
-        val extractor = MediaExtractor()
-        try {
-            var dataSet = false
-            if (file != null && file.exists()) {
-                extractor.setDataSource(file.absolutePath)
-                dataSet = true
-            } else {
-                try {
-                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                        extractor.setDataSource(pfd.fileDescriptor)
-                        dataSet = true
-                    }
-                } catch (_: Exception) {}
-                if (!dataSet) {
-                    extractor.setDataSource(context, uri, null)
-                    dataSet = true
-                }
-            }
-            if (dataSet) {
-                for (i in 0 until extractor.trackCount) {
-                    val format = extractor.getTrackFormat(i)
-                    val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
-                    if (!mime.startsWith("video/")) continue
-                    for (key in arrayOf(MediaFormat.KEY_FRAME_RATE, "capture-rate")) {
-                        if (!format.containsKey(key)) continue
-                        val value = try {
-                            format.getFloat(key).toDouble()
-                        } catch (_: Exception) {
-                            try {
-                                format.getInteger(key).toDouble()
-                            } catch (_: Exception) {
-                                0.0
-                            }
-                        }
-                        if (value > 0.0) return value
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        } finally {
-            try {
-                extractor.release()
-            } catch (_: Exception) {}
-        }
-
-        val retriever = MediaMetadataRetriever()
-        var result = 0.0
-        try {
-            if (file != null && file.exists()) {
-                retriever.setDataSource(file.absolutePath)
-            } else {
-                retriever.setDataSource(context, uri)
-            }
-            val capture = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
-                ?.toDoubleOrNull() ?: 0.0
-            if (capture > 0.0) {
-                result = capture
-            } else if (android.os.Build.VERSION.SDK_INT >= 28) {
-                val frameCount = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
-                    ?.toDoubleOrNull() ?: 0.0
-                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toDoubleOrNull() ?: 0.0
-                if (frameCount > 0.0 && durationMs > 0.0) {
-                    result = frameCount * 1000.0 / durationMs
-                }
-            }
-        } catch (_: Exception) {
-        } finally {
-            try {
-                retriever.release()
-            } catch (_: Exception) {}
-        }
-        return result
     }
 
     private fun trimVideoInternal(
@@ -474,40 +333,46 @@ object VideoProcessor {
             if (tempLocalFile.length() <= 80L * 1024 * 1024) {
                 try {
                     val rawBytes = tempLocalFile.readBytes()
-                    when (transcodeMode) {
-                        "off" -> {
-                            val sanitized = ZlcMp4Util.sanitizeVideoTracksIfNeeded(rawBytes, context.cacheDir)
-                            if (sanitized !== rawBytes && sanitized.size > 64) {
-                                tempLocalFile.writeBytes(sanitized)
-                            }
+                    val sanitized = ZlcMp4Util.sanitizeVideoTracksIfNeeded(rawBytes, context.cacheDir)
+                    val effectiveBytes = if (sanitized !== rawBytes && sanitized.size > 64) {
+                        tempLocalFile.writeBytes(sanitized)
+                        sanitized
+                    } else {
+                        rawBytes
+                    }
+                    if (ZlcMp4Util.hasQuickTimeSampleEntriesOrTracks(effectiveBytes)) {
+                        DebugLogManager.w(
+                            TAG,
+                            "QuickTime structure remains after sanitize (PCM/B-frame MOV); using transcode path"
+                        )
+                        val qtOk = transcodeQuickTimeSource(
+                            context = context,
+                            inputFile = tempLocalFile,
+                            outputFile = outputFile,
+                            startMs = startMs,
+                            endMs = endMs,
+                            includeAudio = includeAudio
+                        )
+                        if (qtOk && outputFile.exists() && outputFile.length() > 512L) {
+                            tempLocalFile.delete()
+                            return true
                         }
-                        "encode" -> {
-                            val sanitized = ZlcMp4Util.sanitizeVideoTracksIfNeeded(rawBytes, context.cacheDir)
-                            if (sanitized !== rawBytes && sanitized.size > 64) {
-                                tempLocalFile.writeBytes(sanitized)
-                            }
-                            val compat = ZlcMp4Util.videoCompat(sanitized)
-                            if (compat.needsReencode) {
-                                DebugLogManager.i(TAG, "ZLC videoCompat triggered re-encode: ${compat.reasons.joinToString("; ")}")
-                                val encodedOk = transcodeToStandardMp4Sync(
-                                    context = context,
-                                    inputUri = Uri.fromFile(tempLocalFile),
-                                    outputFile = outputFile,
-                                    startMs = startMs,
-                                    endMs = endMs,
-                                    includeAudio = includeAudio
-                                )
-                                if (encodedOk && outputFile.exists() && outputFile.length() > 512L) {
-                                    tempLocalFile.delete()
-                                    return true
-                                }
-                            }
-                        }
-                        else -> {
-                            // Default "remux": ZLC zero-copy normalizeMovToMp4 + fallback VideoTrackSanitizer
-                            val sanitized = ZlcMp4Util.sanitizeVideoTracksIfNeeded(rawBytes, context.cacheDir)
-                            if (sanitized !== rawBytes && sanitized.size > 64) {
-                                tempLocalFile.writeBytes(sanitized)
+                        DebugLogManager.w(TAG, "QuickTime transcode path failed; continuing with remux path")
+                    } else if (transcodeMode == "encode") {
+                        val compat = ZlcMp4Util.videoCompat(effectiveBytes)
+                        if (compat.needsReencode) {
+                            DebugLogManager.i(TAG, "ZLC videoCompat triggered re-encode: ${compat.reasons.joinToString("; ")}")
+                            val encodedOk = transcodeToStandardMp4Sync(
+                                context = context,
+                                inputUri = Uri.fromFile(tempLocalFile),
+                                outputFile = outputFile,
+                                startMs = startMs,
+                                endMs = endMs,
+                                includeAudio = includeAudio
+                            )
+                            if (encodedOk && outputFile.exists() && outputFile.length() > 512L) {
+                                tempLocalFile.delete()
+                                return true
                             }
                         }
                     }
@@ -803,6 +668,220 @@ object VideoProcessor {
         }
     }
 
+    private fun transcodeQuickTimeSource(
+        context: Context,
+        inputFile: File,
+        outputFile: File,
+        startMs: Long,
+        endMs: Long,
+        includeAudio: Boolean
+    ): Boolean {
+        val sourceBytes = try {
+            if (inputFile.exists() && inputFile.length() in 64L..(80L * 1024 * 1024)) {
+                inputFile.readBytes()
+            } else null
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val pcm = if (includeAudio) {
+            try {
+                ZlcMp4Util.extractQuickTimePcmAudio(sourceBytes)
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+
+        if (pcm == null) {
+            return transcodeToStandardMp4Sync(
+                context = context,
+                inputUri = Uri.fromFile(inputFile),
+                outputFile = outputFile,
+                startMs = startMs,
+                endMs = endMs,
+                includeAudio = includeAudio,
+                forceReencodeBitrate = QUICKTIME_TRANSCODE_BITRATE
+            )
+        }
+
+        // Media3 Transformer has no MediaCodec decoder for QuickTime raw PCM audio, so transcode
+        // the video track only, encode the PCM slice to AAC ourselves, then mux both tracks.
+        val videoOnly = File(context.cacheDir, "qt_video_${System.currentTimeMillis()}.mp4")
+        val videoOk = try {
+            transcodeToStandardMp4Sync(
+                context = context,
+                inputUri = Uri.fromFile(inputFile),
+                outputFile = videoOnly,
+                startMs = startMs,
+                endMs = endMs,
+                includeAudio = false,
+                forceReencodeBitrate = QUICKTIME_TRANSCODE_BITRATE
+            )
+        } catch (e: Exception) {
+            DebugLogManager.w(TAG, "QuickTime video transcode error: ${e.message}")
+            false
+        }
+        if (!videoOk || !videoOnly.exists() || videoOnly.length() <= 512L) {
+            try { videoOnly.delete() } catch (_: Exception) {}
+            return false
+        }
+
+        val slicedPcm = slicePcmForRange(pcm, startMs, endMs)
+        val encodedAudio = if (slicedPcm != null && slicedPcm.pcm16Le.isNotEmpty()) {
+            try {
+                ZlcMp4Util.encodePcm16LeToAac(slicedPcm)
+            } catch (e: Exception) {
+                DebugLogManager.w(TAG, "QuickTime PCM->AAC encode error: ${e.message}")
+                null
+            }
+        } else null
+
+        if (encodedAudio == null) {
+            DebugLogManager.w(TAG, "QuickTime audio encode unavailable; exporting video-only MP4")
+            return try {
+                videoOnly.copyTo(outputFile, overwrite = true)
+                outputFile.exists() && outputFile.length() > 512L
+            } catch (_: Exception) {
+                false
+            } finally {
+                try { videoOnly.delete() } catch (_: Exception) {}
+            }
+        }
+
+        val muxOk = try {
+            muxVideoWithAac(videoOnly, encodedAudio, outputFile)
+        } catch (e: Exception) {
+            DebugLogManager.w(TAG, "QuickTime video+AAC mux error: ${e.message}")
+            false
+        }
+
+        if (muxOk && outputFile.exists() && outputFile.length() > 512L) {
+            try { videoOnly.delete() } catch (_: Exception) {}
+            DebugLogManager.i(TAG, "QuickTime PCM source transcoded to standard H.264/AAC MP4")
+            return true
+        }
+
+        // Last resort: keep the video track even if audio muxing failed.
+        return try {
+            videoOnly.copyTo(outputFile, overwrite = true)
+            outputFile.exists() && outputFile.length() > 512L
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { videoOnly.delete() } catch (_: Exception) {}
+        }
+    }
+
+    private fun slicePcmForRange(pcm: ZlcMp4Util.PcmAudioData, startMs: Long, endMs: Long): ZlcMp4Util.PcmAudioData? {
+        val frameBytes = pcm.channelCount * 2
+        if (frameBytes <= 0 || pcm.pcm16Le.isEmpty()) return null
+        val totalFrames = pcm.pcm16Le.size / frameBytes
+        if (totalFrames <= 0) return null
+        val sampleRate = pcm.sampleRate.coerceAtLeast(1)
+        val startFrame = ((startMs.coerceAtLeast(0L) * sampleRate) / 1000L)
+            .coerceIn(0L, totalFrames.toLong()).toInt()
+        val endFrame = if (endMs > startMs && endMs > 0L) {
+            ((endMs * sampleRate) / 1000L).coerceIn(startFrame.toLong(), totalFrames.toLong()).toInt()
+        } else {
+            totalFrames
+        }
+        if (endFrame <= startFrame) return null
+        val startByte = startFrame * frameBytes
+        val endByte = endFrame * frameBytes
+        return ZlcMp4Util.PcmAudioData(
+            sampleRate = sampleRate,
+            channelCount = pcm.channelCount,
+            pcm16Le = pcm.pcm16Le.copyOfRange(startByte, endByte)
+        )
+    }
+
+    private fun muxVideoWithAac(
+        videoFile: File,
+        encodedAudio: Pair<MediaFormat, List<Pair<ByteArray, MediaCodec.BufferInfo>>>,
+        outputFile: File
+    ): Boolean {
+        val (aacFormat, packets) = encodedAudio
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var started = false
+        return try {
+            if (outputFile.exists()) outputFile.delete()
+            extractor.setDataSource(videoFile.absolutePath)
+            var videoSrc = -1
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) {
+                    videoSrc = i
+                    break
+                }
+            }
+            if (videoSrc < 0) return false
+            val videoFormat = extractor.getTrackFormat(videoSrc)
+            val rotation = if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                videoFormat.getInteger(MediaFormat.KEY_ROTATION)
+            } else 0
+            extractor.selectTrack(videoSrc)
+
+            val activeMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = activeMuxer
+            if (rotation != 0) {
+                runCatching { activeMuxer.setOrientationHint(rotation) }
+            }
+            val videoDst = activeMuxer.addTrack(videoFormat)
+            val audioDst = activeMuxer.addTrack(aacFormat)
+            activeMuxer.start()
+            started = true
+
+            val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                val sampleTime = extractor.sampleTime
+                if (sampleTime >= 0L) {
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = sampleTime
+                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0)
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    activeMuxer.writeSampleData(videoDst, buffer, info)
+                }
+                extractor.advance()
+            }
+
+            if (packets.isNotEmpty()) {
+                val firstPts = packets.first().second.presentationTimeUs
+                var lastPts = Long.MIN_VALUE
+                for ((pktBytes, pktSrcInfo) in packets) {
+                    var pts = pktSrcInfo.presentationTimeUs - firstPts
+                    if (pts < 0L) pts = 0L
+                    if (lastPts != Long.MIN_VALUE && pts <= lastPts) pts = lastPts + 1L
+                    lastPts = pts
+                    val pktInfo = MediaCodec.BufferInfo().apply {
+                        set(0, pktBytes.size, pts, 0)
+                    }
+                    val pktBuf = ByteBuffer.wrap(pktBytes)
+                    activeMuxer.writeSampleData(audioDst, pktBuf, pktInfo)
+                }
+            }
+
+            activeMuxer.stop()
+            activeMuxer.release()
+            muxer = null
+            outputFile.exists() && outputFile.length() > 512L
+        } catch (e: Exception) {
+            DebugLogManager.w(TAG, "muxVideoWithAac failed: ${e.message}")
+            false
+        } finally {
+            if (muxer != null) {
+                try { if (started) muxer.stop() } catch (_: Exception) {}
+                try { muxer.release() } catch (_: Exception) {}
+            }
+            try { extractor.release() } catch (_: Exception) {}
+        }
+    }
+
     fun transcodeToStandardMp4Sync(
         context: Context,
         inputUri: Uri,
@@ -811,7 +890,7 @@ object VideoProcessor {
         endMs: Long = 0L,
         includeAudio: Boolean = true,
         clockwiseRotationDegrees: Int = 0,
-        maxFrameRate: Int = MAX_LIVE_PHOTO_FRAME_RATE
+        forceReencodeBitrate: Int = 0
     ): Boolean {
         var tempQtFile: File? = null
         val effectiveUri: Uri = try {
@@ -837,17 +916,6 @@ object VideoProcessor {
             inputUri
         }
 
-        val sourceFrameRate = readVideoFrameRate(context, effectiveUri)
-        val frameDropToRate = if (maxFrameRate > 0 && sourceFrameRate > maxFrameRate + 0.5) {
-            DebugLogManager.i(
-                TAG,
-                "Capping transcoded video frame rate: ${"%.2f".format(sourceFrameRate)}fps -> ${maxFrameRate}fps"
-            )
-            maxFrameRate.toFloat()
-        } else {
-            0f
-        }
-
         val ok = runSingleTransformerPass(
             context = context,
             inputUri = effectiveUri,
@@ -856,7 +924,7 @@ object VideoProcessor {
             endMs = endMs,
             includeAudio = includeAudio,
             clockwiseRotationDegrees = clockwiseRotationDegrees,
-            frameDropToRate = frameDropToRate
+            forceReencodeBitrate = forceReencodeBitrate
         )
         if (ok) {
             tempQtFile?.delete()
@@ -873,7 +941,7 @@ object VideoProcessor {
                 endMs = endMs,
                 includeAudio = false,
                 clockwiseRotationDegrees = clockwiseRotationDegrees,
-                frameDropToRate = frameDropToRate
+                forceReencodeBitrate = forceReencodeBitrate
             )
             tempQtFile?.delete()
             return retryNoAudio
@@ -890,7 +958,7 @@ object VideoProcessor {
         endMs: Long,
         includeAudio: Boolean,
         clockwiseRotationDegrees: Int = 0,
-        frameDropToRate: Float = 0f
+        forceReencodeBitrate: Int = 0
     ): Boolean {
         return try {
             if (outputFile.exists()) outputFile.delete()
@@ -902,6 +970,16 @@ object VideoProcessor {
                 try {
                     val transformerBuilder = Transformer.Builder(context)
                         .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    if (forceReencodeBitrate > 0) {
+                        val encoderFactory = DefaultEncoderFactory.Builder(context)
+                            .setRequestedVideoEncoderSettings(
+                                VideoEncoderSettings.Builder()
+                                    .setBitrate(forceReencodeBitrate)
+                                    .build()
+                            )
+                            .build()
+                        transformerBuilder.setEncoderFactory(encoderFactory)
+                    }
                     if (includeAudio) {
                         transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
                     }
@@ -920,22 +998,20 @@ object VideoProcessor {
                     // MediaMuxer.setOrientationHint uses clockwise degrees, while
                     // Media3 ScaleAndRotateTransformation uses counterclockwise degrees.
                     val media3Rotation = (360 - normalizeRotationDegrees(clockwiseRotationDegrees)) % 360
-                    val videoEffects = mutableListOf<Effect>()
-                    if (frameDropToRate > 0f) {
-                        videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(frameDropToRate))
-                    }
-                    if (media3Rotation != 0) {
-                        videoEffects.add(
+                    val rotationEffects = if (media3Rotation != 0) {
+                        listOf(
                             ScaleAndRotateTransformation.Builder()
                                 .setRotationDegrees(media3Rotation.toFloat())
                                 .build()
                         )
+                    } else {
+                        emptyList()
                     }
                     val editedItem = EditedMediaItem.Builder(mediaItemBuilder.build())
                         .setRemoveAudio(!includeAudio)
                         .apply {
-                            if (videoEffects.isNotEmpty()) {
-                                setEffects(Effects(emptyList(), videoEffects))
+                            if (rotationEffects.isNotEmpty()) {
+                                setEffects(Effects(emptyList(), rotationEffects))
                             }
                         }
                         .build()
@@ -964,7 +1040,7 @@ object VideoProcessor {
                 }
             }
 
-            latch.await(180, java.util.concurrent.TimeUnit.SECONDS)
+            latch.await(45, java.util.concurrent.TimeUnit.SECONDS)
             successRef.get() && outputFile.exists() && outputFile.length() > 512L
         } catch (e: Exception) {
             DebugLogManager.w(TAG, "runSingleTransformerPass interrupted: ${e.message}")

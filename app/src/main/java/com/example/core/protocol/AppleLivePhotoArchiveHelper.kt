@@ -811,7 +811,8 @@ object AppleLivePhotoArchiveHelper {
                         }
                         val ok = ImageProcessor.ensureJpegCover(context, null, rawImg, outJpg)
                         val fileToSave = if (ok && outJpg.exists()) outJpg else rawImg
-                        val savedName = saveMotionJpegToGallery(context, fileToSave, safeName)
+                        val isMotion = item.itemKind == ArchiveItemKind.EMBEDDED_MOTION_PHOTO
+                        val savedName = saveMotionJpegToGallery(context, fileToSave, safeName, motionPhoto = isMotion)
                         if (savedName != null) {
                             "照片已直接保存至系统相册 (Pictures/LivePhotos/$savedName)"
                         } else {
@@ -1228,7 +1229,7 @@ object AppleLivePhotoArchiveHelper {
                                 onItemStatusChanged(pair.id, -1)
                                 continue
                             }
-                            saveMotionJpegToGallery(context, packagedOutputTemp, pair.baseName)
+                            saveMotionJpegToGallery(context, packagedOutputTemp, pair.baseName, motionPhoto = false)
                             onItemStatusChanged(pair.id, 5)
                             successCount++
                             continue
@@ -1236,7 +1237,12 @@ object AppleLivePhotoArchiveHelper {
                     }
 
                     // Save to system MediaStore (Pictures/LivePhotos)
-                    saveMotionJpegToGallery(context, packagedOutputTemp, pair.baseName)
+                    saveMotionJpegToGallery(
+                        context,
+                        packagedOutputTemp,
+                        pair.baseName,
+                        motionPhoto = pair.itemKind != ArchiveItemKind.STANDALONE_PHOTO
+                    )
 
                     // Always save both motion cover and standard MP4 video file so library playback is instant and reliable
                     val savedMotionFile = File(libraryDir, "${ts}_motion.jpg")
@@ -1273,12 +1279,17 @@ object AppleLivePhotoArchiveHelper {
         successCount
     }
 
-    private fun saveMotionJpegToGallery(context: Context, motionJpegFile: File, displayTitle: String): String? {
+    private fun saveMotionJpegToGallery(
+        context: Context,
+        motionJpegFile: File,
+        displayTitle: String,
+        motionPhoto: Boolean = true
+    ): String? {
         return LivePhotoGallerySaver.saveJpegToGallery(
             context = context,
             sourceFile = motionJpegFile,
             displayTitle = displayTitle,
-            motionPhoto = true
+            motionPhoto = motionPhoto
         )
     }
 
